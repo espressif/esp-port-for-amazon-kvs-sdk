@@ -15,6 +15,7 @@
 #include "esp_spiffs.h"
 #endif
 #include "esp_heap_caps.h"
+#include "esp_flash_partitions.h"
 #include "mbedtls/md.h"
 
 
@@ -147,7 +148,12 @@ static esp_err_t image_flash(image_src_t *src, uint32_t addr)
     return ESP_OK;
 }
 
-static esp_err_t check_and_flash_image(image_src_t *src, uint32_t addr)
+static esp_err_t reset_otadata(void);
+
+/* otadata_reset is NULL for an image that does not change which app boots
+ * (the bootloader). Otherwise otadata is erased once, before the first write,
+ * so a failed erase or write is retried at the next boot. */
+static esp_err_t check_and_flash_image(image_src_t *src, uint32_t addr, bool *otadata_reset)
 {
     if (src->size == 0) {
         ESP_LOGE(TAG, "File %s is empty", src->name);
@@ -166,6 +172,13 @@ static esp_err_t check_and_flash_image(image_src_t *src, uint32_t addr)
         return ESP_OK;
     }
     ESP_LOGI(TAG, "%s MD5 mismatch, flashing...", src->name);
+    if (otadata_reset && !*otadata_reset) {
+        ret = reset_otadata();
+        if (ret != ESP_OK) {
+            return ret;
+        }
+        *otadata_reset = true;
+    }
     return image_flash(src, addr);
 }
 
@@ -271,6 +284,107 @@ static esp_err_t image_source_init(void)
 }
 #endif
 
+/* Find otadata, and the app slot the bootloader picks when otadata is blank:
+ * factory if the table has one, else ota_0. */
+static esp_err_t find_otadata(image_src_t *src, uint32_t *offset, uint32_t *size, uint32_t *default_app)
+{
+    size_t len = MIN(src->size, ESP_PARTITION_TABLE_MAX_LEN);
+    uint8_t *buf = heap_caps_malloc(ESP_PARTITION_TABLE_MAX_LEN, MALLOC_CAP_SPIRAM);
+    if (!buf) {
+        ESP_LOGE(TAG, "No memory to read the partition table for otadata");
+        return ESP_ERR_NO_MEM;
+    }
+    const uint8_t *p = image_read(src, 0, len, buf);
+    bool found = false;
+    uint32_t factory = UINT32_MAX, ota_0 = UINT32_MAX;
+    for (size_t off = 0; p && off + sizeof(esp_partition_info_t) <= len; off += sizeof(esp_partition_info_t)) {
+        esp_partition_info_t entry;
+        memcpy(&entry, p + off, sizeof(entry));
+        if (entry.magic != ESP_PARTITION_MAGIC) {
+            break;
+        }
+        if (entry.type == PART_TYPE_DATA && entry.subtype == PART_SUBTYPE_DATA_OTA && !found) {
+            *offset = entry.pos.offset;
+            *size = entry.pos.size;
+            found = true;
+        } else if (entry.type == PART_TYPE_APP && entry.subtype == PART_SUBTYPE_FACTORY) {
+            factory = entry.pos.offset;
+        } else if (entry.type == PART_TYPE_APP && entry.subtype == PART_SUBTYPE_OTA_FLAG) {
+            ota_0 = entry.pos.offset;
+        }
+    }
+    free(buf);
+    if (!p) {
+        ESP_LOGE(TAG, "Failed to read the partition table for otadata");
+        return ESP_FAIL;
+    }
+    *default_app = (factory != UINT32_MAX) ? factory : ota_0;
+    return found ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+/* Erase through the same ROM flash path as the image writes: write 0xFF.
+ * esp_loader_flash_erase_region() without the stub first detects the flash
+ * size and fails on a flash ID it does not know. */
+static esp_err_t erase_otadata(uint32_t offset, uint32_t size)
+{
+    uint8_t *block = heap_caps_malloc(FLASH_BLOCK_SIZE, MALLOC_CAP_SPIRAM);
+    if (!block) {
+        ESP_LOGE(TAG, "No memory to erase otadata");
+        return ESP_ERR_NO_MEM;
+    }
+    esp_loader_error_t err = esp_loader_flash_start(offset, size, FLASH_BLOCK_SIZE);
+    for (uint32_t off = 0; err == ESP_LOADER_SUCCESS && off < size; off += FLASH_BLOCK_SIZE) {
+        // esp_loader_flash_write() pads the buffer in place, so fill it each time.
+        uint32_t len = MIN(size - off, FLASH_BLOCK_SIZE);
+        memset(block, 0xFF, FLASH_BLOCK_SIZE);
+        err = esp_loader_flash_write(block, len);
+    }
+    free(block);
+    if (err != ESP_LOADER_SUCCESS) {
+        ESP_LOGE(TAG, "Failed to erase otadata at 0x%" PRIx32 ": %d", offset, err);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+/* A new app goes to the first app slot. otadata may still select the other
+ * slot, after an OTA, or hold data from an older layout. Erase it so the
+ * bootloader boots the new app. The location comes from the table image, which
+ * is the table the co-processor boots with. A table without otadata has
+ * nothing to reset. */
+static esp_err_t reset_otadata(void)
+{
+    image_src_t src;
+    esp_err_t ret = image_open("partition-table.bin", &src);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    uint32_t offset = 0, size = 0, default_app = UINT32_MAX;
+    ret = find_otadata(&src, &offset, &size, &default_app);
+    image_close(&src);
+    if (ret == ESP_ERR_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    /* With blank otadata the bootloader boots default_app. If the new app goes
+     * elsewhere, erasing would boot a stale app: keep otadata as it is. */
+    if (default_app != APPLICATION_ADDRESS) {
+        ESP_LOGE(TAG, "The app goes to 0x%x, but blank otadata boots the slot at 0x%" PRIx32
+                 ". Set CONFIG_SLAVE_APPLICATION_ADDRESS to it. otadata is left as it is.",
+                 APPLICATION_ADDRESS, default_app);
+        return ESP_OK;
+    }
+    ret = erase_otadata(offset, size);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ESP_LOGI(TAG, "Erased otadata at 0x%" PRIx32 ", the co-processor boots the app at 0x%x",
+             offset, APPLICATION_ADDRESS);
+    return ESP_OK;
+}
+
 /* Flashing is done: give back the UART and the boot pin, so the host drives
  * nothing on them while the co-processor runs, sleeps or wakes. The reset pin
  * stays with esp_hosted, which configures it itself. */
@@ -314,20 +428,25 @@ esp_err_t flash_slave()
         const struct {
             const char *name;
             uint32_t addr;
+            bool sets_boot;     /* a change here can change which app boots */
         } images[] = {
-            { "bootloader.bin",      get_bootloader_address(esp_loader_get_target()) },
-            { "partition-table.bin", PARTITION_TABLE_ADDRESS },
-            { "app.bin",             APPLICATION_ADDRESS },
+            { "bootloader.bin",      get_bootloader_address(esp_loader_get_target()), false },
+            { "partition-table.bin", PARTITION_TABLE_ADDRESS,                         true },
+            { "app.bin",             APPLICATION_ADDRESS,                             true },
         };
 
+        bool otadata_reset = false;
         for (size_t i = 0; i < sizeof(images) / sizeof(images[0]); i++) {
             image_src_t src;
             ret = image_open(images[i].name, &src);
             if (ret == ESP_OK) {
-                ret = check_and_flash_image(&src, images[i].addr);
+                ret = check_and_flash_image(&src, images[i].addr, images[i].sets_boot ? &otadata_reset : NULL);
                 image_close(&src);
             }
             if (ret != ESP_OK) {
+                /* Reset without GPIO0, as below, so the co-processor leaves
+                 * download mode and runs the app it has. */
+                esp_loader_reset_target();
                 release_loader();
                 return ret;
             }
