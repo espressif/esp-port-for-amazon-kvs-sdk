@@ -389,6 +389,26 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
     startTime = esp_timer_get_time() * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;
     UINT64 video_frame_index = 0;  /* Local frame counter for video */
     last_send_time_us = 0; // Initialize frame timing
+    /* RTP time follows the frame's own timestamp (set when the encoder emits it),
+     * not the time this loop reaches it. A stall here would otherwise bunch the
+     * timestamps of the frames queued behind it, and the viewer, which schedules
+     * playout by timestamp, would hold and drop them.
+     * Both tracks keep the esp_timer time base of audio:
+     * - a frame stamped on esp_timer (the P4 grabber) is used as is;
+     * - a frame stamped on another clock is placed with the smallest
+     *   (dequeue time - timestamp) seen, so time spent in s_video_q is not
+     *   carried forward. A clock step (backwards, or forwards by more than 1 s)
+     *   places it again. */
+    BOOL have_frame_offset = FALSE;
+    INT64 frame_offset_us = 0, prev_pts_us = -1;
+    UINT64 prev_frame_us = 0;
+    INT64 prev_loop_us = 0;
+    UINT32 stall_logs = 0;
+    /* A gap longer than this is logged as a stall: 4 frame intervals, at least 150 ms */
+    INT64 stall_us = (INT64) (frame_duration_100ns / HUNDREDS_OF_NANOS_IN_A_MICROSECOND) * 4;
+    if (stall_us < 150000) {
+        stall_us = 150000;
+    }
 
     while (!ATOMIC_LOAD_BOOL(&g_global_media.terminated)) {
         BOOL frame_available = FALSE;
@@ -419,9 +439,48 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
             video_frame_index++;
             frame.index = (UINT32)video_frame_index;
 
-            /* Use real-time timestamp - matches actual production rate. Not affected by time sync */
-            frame.presentationTs = (esp_timer_get_time() * HUNDREDS_OF_NANOS_IN_A_MICROSECOND) - startTime;
+            {
+                INT64 now_us = esp_timer_get_time();
+                INT64 start_us = (INT64) (startTime / HUNDREDS_OF_NANOS_IN_A_MICROSECOND);
+                INT64 ts_us = (INT64) video_item->timestamp;
+                INT64 pts_us;
+                if (ts_us >= start_us - 1000000 && ts_us <= now_us) {
+                    pts_us = ts_us - start_us;   /* stamped on esp_timer */
+                } else {
+                    INT64 offset_us = now_us - ts_us;
+                    BOOL clock_step = prev_pts_us >= 0 &&
+                                      (ts_us < (INT64) prev_frame_us || ts_us - (INT64) prev_frame_us > 1000000);
+                    if (!have_frame_offset || clock_step || offset_us < frame_offset_us) {
+                        have_frame_offset = TRUE;
+                        frame_offset_us = offset_us;
+                    }
+                    pts_us = ts_us + frame_offset_us - start_us;
+                }
+                /* Never backwards: the viewer drops a frame older than the last one */
+                if (pts_us <= prev_pts_us) {
+                    pts_us = prev_pts_us + 1;
+                }
+                if (pts_us < 0) {
+                    pts_us = 0;
+                }
+                prev_pts_us = pts_us;
+                frame.presentationTs = (UINT64) pts_us * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;
+            }
             frame.decodingTs = frame.presentationTs;
+            {
+                /* Name the side of a stall: a gap between frames from the encoder, or a
+                 * gap between turns of this loop. At most 20 lines per sender run. */
+                INT64 now_us = esp_timer_get_time();
+                INT64 frame_gap_us = prev_loop_us ? (INT64) (video_item->timestamp - prev_frame_us) : 0;
+                INT64 loop_gap_us = prev_loop_us ? now_us - prev_loop_us : 0;
+                if ((frame_gap_us > stall_us || loop_gap_us > stall_us) && stall_logs < 20) {
+                    stall_logs++;
+                    ESP_LOGW(TAG, "video stall: encoder gap %" PRId64 " ms, sender gap %" PRId64 " ms, queued %d, frame %" PRIu64,
+                             frame_gap_us / 1000, loop_gap_us / 1000, message_queue_get_count(s_video_q), video_frame_index);
+                }
+                prev_frame_us = video_item->timestamp;
+                prev_loop_us = now_us;
+            }
 
             /* TX H.264 NAL accounting on key frames. Inline Annex-B scan
              * rather than cross-component dep on media_stream's h264_nalu_utils.
