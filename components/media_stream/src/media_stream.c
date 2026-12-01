@@ -490,7 +490,8 @@ static void file_video_pump(void *arg)
         video_frame_t frame = {
             .buffer    = state->pump_buffer,
             .len       = len,
-            .timestamp = esp_timer_get_time() * 10 - s_file_video_pump_epoch,
+            /* video_frame_t.timestamp is in microseconds; the epoch is in 100 ns */
+            .timestamp = (esp_timer_get_time() * 10 - s_file_video_pump_epoch) / 10,
             .type      = h264_has_idr(state->pump_buffer, len) ? VIDEO_FRAME_TYPE_I
                                                                : VIDEO_FRAME_TYPE_P,
         };
@@ -648,7 +649,8 @@ static esp_err_t file_video_capture_get_frame_impl(video_capture_handle_t handle
     if (ret != ESP_OK) {
         return ret;
     }
-    timestamp = esp_timer_get_time() * 10 - state->start_time; // 100ns units, like start_time
+    /* video_frame_t.timestamp is in microseconds; start_time is in 100 ns */
+    timestamp = (esp_timer_get_time() * 10 - state->start_time) / 10;
 
     // Fill frame structure
     state->current_frame.buffer = state->frame_buffer;
@@ -823,7 +825,8 @@ static esp_err_t file_audio_capture_get_frame_impl(audio_capture_handle_t handle
     if (ret != ESP_OK) {
         return ret;
     }
-    timestamp = esp_timer_get_time() * 10 - state->start_time; // 100ns units, like start_time
+    /* audio_frame_t.timestamp is in microseconds; start_time is in 100 ns */
+    timestamp = (esp_timer_get_time() * 10 - state->start_time) / 10;
 
     // Fill frame structure
     state->current_frame.buffer = state->frame_buffer;
