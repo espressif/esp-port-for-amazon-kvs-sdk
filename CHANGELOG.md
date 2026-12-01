@@ -67,6 +67,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GCC's `stringop-truncation` warning, which an app built at -O2 raises in webrtc-c.
 - `webrtc_classic` on the P4 allows 5 sessions with 32 lwIP sockets. Before, it allowed 2
   sessions, so a third viewer was refused. `CONFIG_KVS_MAX_CONCURRENT_STREAMS` accepts up to 10.
+- Moved the webrtc-c submodule to the `develop` commit of awslabs#2447 (`57ae814`). It adds:
+  - `KvsRtcConfiguration.dtlsKeyExchangeGroups`, the DTLS key exchange groups per peer
+    connection (awslabs#2447);
+  - `KvsRtcConfiguration.keepTransceiverAddOrder`, off by default (awslabs#2440);
+  - the STUN server address of the hostname in use cached (awslabs#2456);
+  - the DTLS ClientHello sent when the session starts, not on the first 100 ms timer tick
+    (awslabs#2436);
+  - the connection listener joined before `freePeerConnection()` frees the receive path
+    (awslabs#2458), and a socket the listener still holds freed by the listener
+    (awslabs#2452);
+  - ICE consent checks on the pair in use, RFC 7675 (awslabs#2432). They are on by default: a
+    check about every 5 s, and the connection fails after 30 s without an answer. `kvs_webrtc`
+    has no option to turn them off;
+  - an ICE server that fails to parse skipped, not fatal (awslabs#2470), and only AF_INET
+    requested from getaddrinfo when dual-stack is off (awslabs#2466). The port's
+    `Network_esp.c` has the same change;
+  - each SCTP packet fit in one DTLS record (awslabs#2430). A data channel message over
+    64 KiB (`MAX_OUTBOUND_DATA_CHANNEL_MESSAGE_SIZE_BYTES`, no Kconfig option) is refused with
+    `STATUS_SCTP_OUTBOUND_MESSAGE_TOO_LARGE`;
+  - NACKs resolved against one read of the rolling buffer range, under its lock
+    (awslabs#2460), and RTCP sender reports encrypted under the SRTP session lock
+    (awslabs#2459);
+  - the jitter buffer's remaining packets freed on free (awslabs#2469);
+  - the TWCC status vector chunk decoding fix (awslabs#2449);
+  - MESSAGE-INTEGRITY and USERNAME required on STUN connectivity checks (awslabs#2450), and a
+    Binding response authentication test with the version at 1.20.1 (awslabs#2454);
+  - the ICE config expiry checked again under the state lock (awslabs#2455). The port's
+    `Signaling_esp.c` has the same check;
+  - input-length validation in SDP offer parsing (awslabs#2445);
+  - AWS-LC support (awslabs#2433, #2473), not used by the port.
+- Patches 0001, 0002, 0006 and 0010 are rebased onto the new webrtc-c base and apply with no
+  fuzz.
 - SNTP time sync moved from `esp_webrtc_utils` to the examples' `app_common`, as
   `app_time.h`. `esp_webrtc_time_sntp_time_sync_and_wait()` and `_no_wait()` are now
   `app_time_sync_and_wait()` and `app_time_sync_no_wait()`.
@@ -106,6 +138,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   partition table. A co-processor that had switched to its second OTA slot kept
   booting the old app. The image `flash_slave()` carries always wins. It
   replaces an app that an OTA of the co-processor installed, even a newer one.
+
+### Known issues
+
+- RTCP sender reports take `pSrtpSessionLock`, which a video frame send holds. With
+  awslabs#2459 the report is also encrypted and sent under that lock, so its send retries
+  under it too. On a congested link, patch 0001's ENOMEM/ENOBUFS retry can hold the lock for
+  up to 2.75 s per packet (10 tries, 50 ms to 500 ms apart), and the ICE, consent and DTLS
+  timers wait that long. A cap on the retry is planned for v1.0.0.
 
 ## [1.0.0-rc1] - 2026-11-23
 

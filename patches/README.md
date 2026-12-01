@@ -26,9 +26,23 @@ cd ..
 
 ## Patch ledger
 
-Base: upstream `develop` at **awslabs#2146** (`18ec3b1`). Since 1.20.0 it adds, among
+Base: upstream `develop` at **awslabs#2447** (`57ae814`). Since 1.20.0 it adds, among
 others:
 
+- awslabs#2456: the STUN server address of the hostname in use cached;
+- awslabs#2436: the DTLS ClientHello sent when the session starts;
+- awslabs#2458 and awslabs#2452: the connection listener joined before the receive path is
+  freed, and a socket it still holds freed by the listener;
+- awslabs#2432: ICE consent checks on the pair in use (RFC 7675);
+- awslabs#2470: an ICE server that fails to parse is skipped; awslabs#2466: AF_INET only
+  when dual-stack is off;
+- awslabs#2430: each SCTP packet fits in one DTLS record;
+- awslabs#2460 and awslabs#2459: NACK and RTCP sender report locking; awslabs#2469: jitter
+  buffer packets freed;
+- awslabs#2449: TWCC status vector chunk decoding; awslabs#2450 and awslabs#2454: authenticated STUN
+  connectivity checks, version 1.20.1;
+- awslabs#2455: the ICE config expiry re-checked under the state lock; awslabs#2445: SDP offer
+  length validation;
 - awslabs#2399: negotiated data channels with an explicit stream id;
 - awslabs#2400: `iceServersFinal`;
 - awslabs#2401: freeing the signaling client during a reconnect;
@@ -97,13 +111,15 @@ are unchanged.
 > - no file cache on ws-off (upstream `FileCache.c` puts 32 cache entries on the
 >   stack), not part of this patch set yet.
 
-> **SDP buffer cap.** 0001 also lowers `MAX_SESSION_DESCRIPTION_INIT_SDP_LEN`
-> 25000 → 12000 to shrink `sendLwsMessage`'s static `encodedMessage` buffer (~13 KB of
-> stack). This bound applies **only** to the upstream lws signaling path (ws-off) when
-> `PREFER_DYNAMIC_ALLOCS` is off; the ESP ws-on port and the dynamic-allocs path serialize
-> the SDP exactly-sized (`serialize → get length → MEMALLOC → serialize`), so they aren't
-> capped. Keep this in mind if a peer's SDP grows large (many ICE candidates): on the capped
-> path a >12 KB SDP is rejected by the SDK rather than silently truncated.
+> **SDP buffer cap.** `MAX_SESSION_DESCRIPTION_INIT_SDP_LEN` is
+> `(KVS_SIGNALING_MESSAGE_LEN - 1024) * 3 / 4` (`Include.h`), and `kvs_webrtc` builds with
+> `-DKVS_SIGNALING_MESSAGE_LEN=18432`, so the cap is 13056 bytes. It sizes
+> `sendLwsMessage`'s static `encodedMessage` buffer. This bound applies **only** to the
+> upstream lws signaling path (ws-off) when `PREFER_DYNAMIC_ALLOCS` is off; the ESP ws-on
+> port and the dynamic-allocs path serialize the SDP exactly-sized
+> (`serialize → get length → MEMALLOC → serialize`), so they aren't capped. On the capped
+> path a peer SDP larger than about 13 KB (many ICE candidates) is rejected by the SDK
+> rather than silently truncated.
 
 **0002: Cap peer Opus encoder at 16 kHz mono via `DEFAULT_OPUS_FMTP`.** When
 the browser/Android peer defaults to 48 kHz stereo Opus (Fullband CELT), the
