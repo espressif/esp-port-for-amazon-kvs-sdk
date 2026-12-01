@@ -811,6 +811,17 @@ static STATUS kvs_session_frame_callback(UINT64 callerData, PHashEntry pHashEntr
         goto DiagLog;
     }
 
+    /* A new viewer starts on a key frame. Checked here, per viewer, so a P-frame
+     * already past the sender's checks can not reach it first either. */
+    if (frame->trackId == DEFAULT_VIDEO_TRACK_ID && ATOMIC_LOAD_BOOL(&session->wait_for_keyframe)) {
+        if ((frame->flags & FRAME_FLAG_KEY_FRAME) == FRAME_FLAG_NONE) {
+            diag_drop_reason_count[3]++;
+            goto DiagLog;
+        }
+        ATOMIC_STORE_BOOL(&session->wait_for_keyframe, FALSE);
+        ESP_LOGI(TAG, "First video frame to peer=%s is a key frame", session->peer_id);
+    }
+
     // Determine which transceiver to use based on frame track ID
     PRtcRtpTransceiver transceiver = NULL;
     if (frame->trackId == DEFAULT_VIDEO_TRACK_ID) {
@@ -1013,6 +1024,19 @@ CleanUp:
 }
 
 /* Public API implementations following KVS official pattern */
+
+void kvs_media_arm_keyframe_for_viewer(kvs_pc_session_t *session)
+{
+    /* One sender serves every viewer, so a viewer that joins mid-GOP would get
+     * P-frames it cannot decode. Hold them for this viewer only, and ask the
+     * encoder for a key frame now instead of waiting out the GOP. A source that
+     * can not make one on request (UVC passthrough, some stubs) leaves this
+     * viewer waiting for its next key frame. */
+    ATOMIC_STORE_BOOL(&session->wait_for_keyframe, TRUE);
+    if (video_capture_request_keyframe() != ESP_OK) {
+        ESP_LOGD(TAG, "key frame request failed; viewer waits for the next key frame");
+    }
+}
 
 /**
  * @brief Start global media transmission threads (called once at client level)

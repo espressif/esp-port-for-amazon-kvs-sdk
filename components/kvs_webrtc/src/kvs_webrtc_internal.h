@@ -144,6 +144,9 @@ typedef struct kvs_pc_session_s {
 
     // Media streaming state
     volatile ATOMIC_BOOL media_started;
+    /* Holds this viewer's video until a key frame, so its first frame is decodable.
+     * Per viewer, so viewers already watching keep getting P-frames. */
+    volatile ATOMIC_BOOL wait_for_keyframe;
     volatile INT32 last_kvs_state;  // Last RTC_PEER_CONNECTION_STATE seen (diagnostic)
     bool media_threads_started;
     uint64_t audio_timestamp;
