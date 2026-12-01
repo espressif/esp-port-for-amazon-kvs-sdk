@@ -31,6 +31,7 @@
 #include "video_rate_ctrl.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "message_queue.h"
 #include "fileio.h"
 #include <com/amazonaws/kinesis/video/webrtcclient/Include.h>
@@ -93,6 +94,13 @@ static volatile ATOMIC_BOOL g_sender_wait_for_idr = TRUE;
 static UINT32 g_sender_resync_skipped;
 
 #define KVS_VIDEO_SINK_QUEUE_DEPTH CONFIG_KVS_WEBRTC_VIDEO_QUEUE_DEPTH
+
+/* Longest wait of the video sender for statsLock before a frame is dropped (see
+ * kvs_iterate_sessions_send_frame). An audio write holds the lock for a few ms,
+ * a key-frame write for up to about 57 ms. The audio sender does not wait: its
+ * timestamps come from the time it dequeues, so a wait would bunch them. */
+#define DISPATCH_LOCK_WAIT_MS 60
+static UINT32 s_dispatch_lock_drops;
 
 /* One PSRAM block per queued frame: this header, then the encoded bytes. Owned by the
  * queue entry, then by the sender thread, which frees it after the send. */
@@ -185,7 +193,7 @@ static void kvs_video_q_drain(void)
 /* Global media thread functions - following KVS official pattern */
 static PVOID kvs_global_video_sender_thread(PVOID args);
 static PVOID kvs_global_audio_sender_thread(PVOID args);
-static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video);
+static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video, PUINT64 pLockWait);
 
 /* Sample file fallback functions (used by global threads) */
 // Note: Old per-session functions removed - replaced by global media threads
@@ -531,8 +539,10 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
 
             // Send frame to ALL sessions - measure time to detect bottleneck
             UINT64 sendStart = GETTIME();
-            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, TRUE);
-            UINT64 sendDuration = GETTIME() - sendStart;
+            UINT64 lockWait = 0;
+            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, TRUE, &lockWait);
+            /* The send work only: a wait for statsLock is not network congestion */
+            UINT64 sendDuration = GETTIME() - sendStart - lockWait;
 
             if (STATUS_FAILED(send_status)) {
                 ESP_LOGW(TAG, "Failed to send frame to sessions: 0x%08" PRIx32, (UINT32)send_status);
@@ -720,7 +730,7 @@ static PVOID kvs_global_audio_sender_thread(PVOID args)
 
             // Send frame to ALL sessions - measure time to detect bottleneck
             UINT64 sendStart = GETTIME();
-            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, FALSE);
+            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, FALSE, NULL);
             UINT64 sendDuration = GETTIME() - sendStart;
 
             if (STATUS_FAILED(send_status)) {
@@ -885,7 +895,7 @@ DiagLog:
  * @brief Iterate through all active sessions and send frame - equivalent to kvsWebRTCClientMaster.c loop
  * This is the KEY function that implements the official KVS pattern
  */
-static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video)
+static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video, PUINT64 pLockWait)
 {
     static UINT32 diag_dispatch_drop[5] = {0};  /* 0=no_sessions, 1=statslock_invalid, 2=statslock_busy, 3=null_table, 4=empty_table */
     static UINT64 diag_dispatch_last_log = 0;
@@ -918,9 +928,43 @@ static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video)
         goto CleanUp;
     }
 
-    if (!MUTEX_TRYLOCK(client->statsLock)) {
+    /* statsLock is shared with the other sender task, the metrics timer and session
+     * setup and teardown. A skipped P-frame leaves the viewer decoding against a
+     * missing reference until the next key frame, which shows as smearing on motion.
+     * So the video sender waits for the lock for up to DISPATCH_LOCK_WAIT_MS. A frame
+     * that still cannot get it is dropped the clean way: the sender waits for a key
+     * frame and requests one. The audio sender only tries the lock. No holder of
+     * this lock waits on the sender tasks, so the bounded wait cannot deadlock. */
+    BOOL dispatchLocked = FALSE;
+    INT64 waitStartUs = esp_timer_get_time();
+    INT64 waitedUs = 0;
+    for (;;) {
+        if (MUTEX_TRYLOCK(client->statsLock)) {
+            dispatchLocked = TRUE;
+            break;
+        }
+        waitedUs = esp_timer_get_time() - waitStartUs;
+        if (!is_video || waitedUs >= DISPATCH_LOCK_WAIT_MS * 1000LL || ATOMIC_LOAD_BOOL(&g_global_media.terminated)) {
+            break;
+        }
+        /* At least one tick, so a lower-priority holder gets to run and release it */
+        vTaskDelay(1);
+    }
+    if (pLockWait != NULL) {
+        *pLockWait = (UINT64) (esp_timer_get_time() - waitStartUs) * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;
+    }
+    if (!dispatchLocked) {
+        UINT32 drops = __atomic_add_fetch(&s_dispatch_lock_drops, 1, __ATOMIC_RELAXED);
         diag_dispatch_drop[2]++;
-        ESP_LOGD(TAG, "Sender: statsLock busy, skipping frame dispatch to avoid deadlock");
+        if (is_video) {
+            ATOMIC_STORE_BOOL(&g_sender_wait_for_idr, TRUE);
+            video_capture_request_keyframe();
+        }
+        /* Rate-limited: console output slows the senders further */
+        if (drops == 1 || (drops % 50) == 0) {
+            ESP_LOGW(TAG, "Sender: statsLock busy for %" PRId64 " ms, %s frame dropped (total %" PRIu32 ")",
+                     waitedUs / 1000, is_video ? "video" : "audio", drops);
+        }
         retStatus = STATUS_SUCCESS;
         goto CleanUp;
     }
