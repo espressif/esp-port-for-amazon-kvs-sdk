@@ -122,6 +122,15 @@ typedef struct {
      * @return esp_err_t ESP_OK on success
      */
     esp_err_t (*deinit)(audio_capture_handle_t handle);
+
+    /**
+     * @brief The audio sender thread may have its stack in PSRAM
+     *
+     * The audio sender calls get_frame() and release_frame() on its own thread. Set this
+     * only when neither one reads or writes flash: a flash access disables the cache, and
+     * with it any PSRAM stack. Left false, the sender stack stays in internal RAM.
+     */
+    bool psram_stack_ok;
 } media_stream_audio_capture_t;
 
 /**
