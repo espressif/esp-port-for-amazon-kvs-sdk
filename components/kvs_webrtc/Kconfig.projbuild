@@ -68,6 +68,38 @@ menu "KVS WebRTC Configuration"
             The P4 camera path uses about 2.6 KB of the 8 KB default. Raise it for
             a capture backend that needs more, such as software H.264.
 
+    config KVS_WEBRTC_RTP_HISTORY_MS
+        int "Sent RTP kept for NACK resends (ms)"
+        range 100 10000
+        default 1000
+        help
+            Each viewer keeps a copy of the RTP packets it sent, per track, so it
+            can resend a packet the viewer reports lost (NACK). This sets how
+            much send time that history covers. A resend only helps while the
+            frame can still be shown. Keep at least three round trips of the
+            worst path, which is often TURN. The default of 1 s covers paths up
+            to about 330 ms.
+
+            The history is a ring of packet slots sized from this time and the
+            bitrate below. The SDK default is 3 s at 10 Mbit/s, about 3,300
+            slots per track. On a 1080p P4 camera that held about 3.8 MB of
+            PSRAM per viewer. The defaults here hold about 0.25 MB.
+
+    config KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS
+        int "Highest video bitrate the RTP history is sized for (kbit/s)"
+        range 100 100000
+        default 4096 if MEDIA_STREAM_UVC_PASSTHROUGH_H264
+        default 2100
+        help
+            The video slot count is this bitrate over the history time, in
+            full-size packets, plus two slots per frame for the short packets
+            of each frame (the last slice packet, and SPS/PPS on key frames).
+            The default of 2100 covers the 2 Mbit/s (2 x 1024 x 1024 bit/s) cap
+            of the on-chip H.264 encoders. With UVC passthrough the camera sets
+            the bitrate, often about 3 Mbit/s, so the default is 4096. Raise it
+            for a camera that sends more. When the video runs above this
+            bitrate the history covers less time.
+
     config KVS_WEBRTC_MEDIA_DIAG_LOG
         bool "Verbose media diagnostics (per-frame FPS/drop-reason + PTS logs)"
         default n
