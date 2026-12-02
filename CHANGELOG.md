@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inside time sync. No example calls it; `streaming_only` shows where to.
 - `app_time` drops the code for IDF older than 5.0. The minimum supported IDF is 5.3.
 
+### Fixed
+
+- `kvs_webrtc` sends the first viewer's SDP answer without waiting for the camera,
+  encoder and mic. It starts them on a separate thread while the answer goes out. On
+  a P4X-EYE the first session after boot gets its answer in about 65 ms instead of
+  about 345 ms. If that session closes before media is up, the camera stays off.
+  Player setup takes the same lock as the start, so the two do not run at the same
+  time. `CONFIG_KVS_WEBRTC_MEDIA_START_STACK_SIZE` (default 8 KB) sets the thread's
+  stack. A bandwidth estimate that arrives during a media start or stop is skipped.
+
 ## [1.0.0-rc1] - 2026-11-23
 
 ### Repository structure

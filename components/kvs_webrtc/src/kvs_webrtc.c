@@ -413,6 +413,7 @@ static WEBRTC_STATUS kvs_pc_init(void *pc_cfg, void **ppPeerConnectionClient)
     client_data->enable_metrics = TRUE;
     client_data->global_media_started = FALSE;
     client_data->session_count = 0;
+    ATOMIC_STORE_BOOL(&client_data->media_start_pending, FALSE);
     client_data->session_count_mutex = MUTEX_CREATE(FALSE);
     CHK(IS_VALID_MUTEX_VALUE(client_data->session_count_mutex), STATUS_INVALID_OPERATION);
 
@@ -473,6 +474,77 @@ CleanUp:
     }
 
     return retStatus;
+}
+
+/* Stack for the media start thread. It runs the camera, encoder and mic init. */
+#define KVS_MEDIA_START_STACK_SIZE (CONFIG_KVS_WEBRTC_MEDIA_START_STACK_SIZE)
+
+/* How often kvs_pc_free() logs while it waits for a media start */
+#define KVS_MEDIA_START_WAIT_LOG_MS 5000
+
+/* Start the shared capture and sender threads. Call with session_count_mutex held. */
+static VOID kvs_start_global_media(kvs_pc_client_t *client_data)
+{
+    kvs_media_config_t media_config = {
+        .video_capture = client_data->config.video_capture,
+        .audio_capture = client_data->config.audio_capture,
+        .video_player = client_data->config.video_player,
+        .audio_player = client_data->config.audio_player,
+        .receive_media = client_data->config.receive_media,
+        .video_width = client_data->config.video_width,
+        .video_height = client_data->config.video_height,
+        .video_fps = client_data->config.video_fps
+    };
+
+    STATUS media_status = kvs_media_start_global_transmission(client_data, &media_config);
+    if (STATUS_SUCCEEDED(media_status)) {
+        client_data->global_media_started = TRUE;
+    } else {
+        ESP_LOGW(TAG, "Failed to start global media threads: 0x%08" PRIx32, (UINT32) media_status);
+    }
+}
+
+/* Starts media for the first session off the signaling thread, so the answer
+ * does not wait for the camera, encoder and mic. Holds session_count_mutex for
+ * the whole start. A session destroy waits for it, then stops media as usual. */
+static PVOID kvs_media_start_thread(PVOID args)
+{
+    kvs_pc_client_t *client_data = (kvs_pc_client_t *) args;
+    UINT64 start_time = GETTIME();
+
+    MUTEX_LOCK(client_data->session_count_mutex);
+    if (client_data->session_count == 0) {
+        // The session closed before media came up. Leave the camera off.
+        ESP_LOGI(TAG, "Media start skipped: no sessions left");
+    } else if (!client_data->global_media_started) {
+        kvs_start_global_media(client_data);
+        if (client_data->global_media_started) {
+            ESP_LOGI(TAG, "Global media started in %" PRIu64 " ms",
+                     (GETTIME() - start_time) / HUNDREDS_OF_NANOS_IN_A_MILLISECOND);
+        }
+    }
+    // Cleared under the lock: kvs_pc_free() takes it before freeing the client.
+    ATOMIC_STORE_BOOL(&client_data->media_start_pending, FALSE);
+    MUTEX_UNLOCK(client_data->session_count_mutex);
+
+    return NULL;
+}
+
+/* Wait for a pending media start to end. Used only before freeing the client,
+ * since the start thread still uses it. There is no time limit: if capture init
+ * never returns, the free blocks too. Log while waiting so a hang shows. */
+static VOID kvs_wait_media_start_before_free(kvs_pc_client_t *client_data)
+{
+    UINT64 start = GETTIME(), last_log = start;
+
+    while (ATOMIC_LOAD_BOOL(&client_data->media_start_pending)) {
+        if (GETTIME() - last_log >= KVS_MEDIA_START_WAIT_LOG_MS * HUNDREDS_OF_NANOS_IN_A_MILLISECOND) {
+            last_log = GETTIME();
+            ESP_LOGW(TAG, "Client free waiting for the media start (capture init) for %" PRIu64 " ms",
+                     (last_log - start) / HUNDREDS_OF_NANOS_IN_A_MILLISECOND);
+        }
+        THREAD_SLEEP(10 * HUNDREDS_OF_NANOS_IN_A_MILLISECOND);
+    }
 }
 
 /**
@@ -615,26 +687,20 @@ static WEBRTC_STATUS kvs_pc_create_session(void *pPeerConnectionClient,
     client_data->session_count++;
     DLOGI("Session count %" PRIu32 " -> %" PRIu32 " (peer: %s)", old_count, client_data->session_count, peer_id);
 
-    // Start global media threads when first session is created
-    if (client_data->session_count == 1 && !client_data->global_media_started) {
-        kvs_media_config_t media_config = {
-            .video_capture = client_data->config.video_capture,
-            .audio_capture = client_data->config.audio_capture,
-            .video_player = client_data->config.video_player,
-            .audio_player = client_data->config.audio_player,
-            .receive_media = client_data->config.receive_media,
-            .video_width = client_data->config.video_width,
-            .video_height = client_data->config.video_height,
-            .video_fps = client_data->config.video_fps
-        };
-
+    // Start global media threads when first session is created.
+    // A pending start thread serves this session too.
+    if (client_data->session_count == 1 && !client_data->global_media_started &&
+        !ATOMIC_LOAD_BOOL(&client_data->media_start_pending)) {
         ESP_LOGI(TAG, "Starting global media threads for first session: %s", peer_id);
 
-        STATUS media_status = kvs_media_start_global_transmission(client_data, &media_config);
-        if (STATUS_SUCCEEDED(media_status)) {
-            client_data->global_media_started = TRUE;
-        } else {
-            ESP_LOGW(TAG, "Failed to start global media threads: 0x%08" PRIx32, (UINT32) media_status);
+        TID media_start_tid = INVALID_TID_VALUE;
+        ATOMIC_STORE_BOOL(&client_data->media_start_pending, TRUE);
+        STATUS thread_status = THREAD_CREATE_EX_PRI(&media_start_tid, "kvsMediaStart", KVS_MEDIA_START_STACK_SIZE, FALSE,
+                                                    kvs_media_start_thread, 5, client_data);
+        if (STATUS_FAILED(thread_status)) {
+            ATOMIC_STORE_BOOL(&client_data->media_start_pending, FALSE);
+            ESP_LOGW(TAG, "No media start thread (0x%08" PRIx32 "), starting media here", (UINT32) thread_status);
+            kvs_start_global_media(client_data);
         }
     }
     MUTEX_UNLOCK(client_data->session_count_mutex);
@@ -906,6 +972,13 @@ static WEBRTC_STATUS kvs_pc_free(void *pPeerConnectionClient)
     client_data = (kvs_pc_client_t *)pPeerConnectionClient;
 
     ESP_LOGI(TAG, "Freeing KVS peer connection client");
+
+    // A media start thread still uses the client and its mutexes. Let it finish.
+    kvs_wait_media_start_before_free(client_data);
+    if (IS_VALID_MUTEX_VALUE(client_data->session_count_mutex)) {
+        MUTEX_LOCK(client_data->session_count_mutex);
+        MUTEX_UNLOCK(client_data->session_count_mutex);
+    }
 
     // Stop global media threads if still running
     if (client_data->global_media_started) {
@@ -1182,11 +1255,19 @@ static VOID onConnectionStateChangeHandler(UINT64 customData, RTC_PEER_CONNECTIO
                     .video_fps = session->client->config.video_fps
                 };
 
-                STATUS ret = kvs_media_start_reception(session, &media_config);
-                if (STATUS_SUCCEEDED(ret)) {
-                    session->media_threads_started = TRUE;
+                /* This runs on the SDK's connection listener thread, so never wait here.
+                 * kvs_handleOffer()/kvs_handleAnswer() set reception up already. This is
+                 * a retry: skip it while a media start holds the lock. */
+                if (MUTEX_TRYLOCK(session->client->session_count_mutex)) {
+                    STATUS ret = kvs_media_start_reception(session, &media_config);
+                    MUTEX_UNLOCK(session->client->session_count_mutex);
+                    if (STATUS_SUCCEEDED(ret)) {
+                        session->media_threads_started = TRUE;
+                    } else {
+                        ESP_LOGE(TAG, "Failed to start media reception: 0x%08" PRIx32, (UINT32)ret);
+                    }
                 } else {
-                    ESP_LOGE(TAG, "Failed to start media reception: 0x%08" PRIx32, (UINT32)ret);
+                    ESP_LOGW(TAG, "Media start running, reception not started for peer=%s", session->peer_id);
                 }
             }
 
@@ -2011,7 +2092,11 @@ static STATUS kvs_handleOffer(kvs_pc_session_t* session, webrtc_message_t* messa
             session->client->config.audio_player = media_config.audio_player;
             session->client->config.receive_media = media_config.receive_media;
 
+            /* Players can share the codec and I2S with capture. Holding the lock the
+             * media start holds keeps the two from running at the same time. */
+            MUTEX_LOCK(session->client->session_count_mutex);
             STATUS ret = kvs_media_setup_players(session, &media_config);
+            MUTEX_UNLOCK(session->client->session_count_mutex);
             if (STATUS_FAILED(ret)) {
                 ESP_LOGE(TAG, "Failed to set up media players: 0x%08" PRIx32, (UINT32)ret);
             } else {
@@ -2080,7 +2165,10 @@ static STATUS kvs_handleAnswer(kvs_pc_session_t* session, webrtc_message_t* mess
             .video_fps = session->client->config.video_fps
         };
 
+        /* Not at the same time as capture init: see kvs_handleOffer() */
+        MUTEX_LOCK(session->client->session_count_mutex);
         STATUS ret = kvs_media_start_reception(session, &media_config);
+        MUTEX_UNLOCK(session->client->session_count_mutex);
         if (STATUS_SUCCEEDED(ret)) {
             session->media_threads_started = TRUE;
         } else {
@@ -2209,8 +2297,10 @@ static VOID kvs_videoBandwidthEstimationHandler(UINT64 customData, DOUBLE maximu
     ESP_LOGD(TAG, "Received VIDEO bandwidth estimate for peer %s: %.0f bps (suggested: %" PRIu32 " kbps)",
              session->peer_id, maximumBitrate, suggested_bitrate_kbps);
 
-    /* Get global video handle via API */
-    video_handle = kvs_media_get_global_video_handle();
+    /* RTCP can arrive while the media start or stop is between capture init and
+     * deinit. Use the handle only under the media lock, and skip this estimate
+     * rather than block the RTCP thread: the next one comes soon. */
+    video_handle = kvs_media_try_lock_global_video_handle();
 
     /* Access global video capture interface */
     if (session->client->config.video_capture != NULL && video_handle != NULL) {
@@ -2243,6 +2333,9 @@ static VOID kvs_videoBandwidthEstimationHandler(UINT64 customData, DOUBLE maximu
         } else {
             ESP_LOGW(TAG, "Cannot get current bitrate for comparison");
         }
+    }
+    if (video_handle != NULL) {
+        kvs_media_unlock_global_video_handle();
     }
 #else
     /* Adaptive bitrate disabled - just log bandwidth estimate */
