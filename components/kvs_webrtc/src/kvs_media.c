@@ -973,6 +973,8 @@ CleanUp:
 /**
  * @brief Start global media transmission threads (called once at client level)
  */
+static void kvs_media_teardown_locked(void);
+
 STATUS kvs_media_start_global_transmission(void* client_data, kvs_media_config_t* config)
 {
     STATUS retStatus = STATUS_SUCCESS;
@@ -1149,37 +1151,20 @@ STATUS kvs_media_start_global_transmission(void* client_data, kvs_media_config_t
     ESP_LOGD(TAG, "Global media transmission started successfully");
 
 CleanUp:
+    if (STATUS_FAILED(retStatus) && mutext_locked && !g_global_media.global_media_started) {
+        /* Do not leave a sender or a capture running: the next start would add a second one */
+        kvs_media_teardown_locked();
+    }
     if (mutext_locked) {
         MUTEX_UNLOCK(g_global_media.global_media_mutex);
     }
     return retStatus;
 }
 
-/**
- * @brief Stop global media transmission threads
- */
-STATUS kvs_media_stop_global_transmission(void* client_data)
+/* Stop the senders and the captures, and free the intake. Call it with
+ * global_media_mutex held. It also undoes a start that failed part way. */
+static void kvs_media_teardown_locked(void)
 {
-    STATUS retStatus = STATUS_SUCCESS;
-    BOOL mutext_locked = FALSE;
-
-    CHK(client_data != NULL, STATUS_NULL_ARG);
-    if (!IS_VALID_MUTEX_VALUE(g_global_media.global_media_mutex)) {
-        ESP_LOGW(TAG, "Global media mutex not valid - skipping stop");
-        retStatus = STATUS_INVALID_OPERATION;
-        goto CleanUp;
-    }
-
-    MUTEX_LOCK(g_global_media.global_media_mutex);
-    mutext_locked = TRUE;
-
-    if (!g_global_media.global_media_started) {
-        ESP_LOGI(TAG, "Global media threads not running");
-        goto CleanUp;
-    }
-
-    ESP_LOGD(TAG, "Stopping global media threads");
-
     /* Close the intake first. video_sink_set_enabled() serialises against the
      * dispatcher, so once it returns the encoder task is not inside our callback
      * and nothing further can be enqueued against a thread that is going away. */
@@ -1241,6 +1226,34 @@ STATUS kvs_media_stop_global_transmission(void* client_data)
         g_global_media.audio_handle = NULL;
         ESP_LOGI(TAG, "Audio capture hardware deinitialized successfully");
     }
+}
+
+/**
+ * @brief Stop global media transmission threads
+ */
+STATUS kvs_media_stop_global_transmission(void* client_data)
+{
+    STATUS retStatus = STATUS_SUCCESS;
+    BOOL mutext_locked = FALSE;
+
+    CHK(client_data != NULL, STATUS_NULL_ARG);
+    if (!IS_VALID_MUTEX_VALUE(g_global_media.global_media_mutex)) {
+        ESP_LOGW(TAG, "Global media mutex not valid - skipping stop");
+        retStatus = STATUS_INVALID_OPERATION;
+        goto CleanUp;
+    }
+
+    MUTEX_LOCK(g_global_media.global_media_mutex);
+    mutext_locked = TRUE;
+
+    if (!g_global_media.global_media_started) {
+        ESP_LOGI(TAG, "Global media threads not running");
+        goto CleanUp;
+    }
+
+    ESP_LOGD(TAG, "Stopping global media threads");
+
+    kvs_media_teardown_locked();
 
     g_global_media.global_media_started = FALSE;
     ESP_LOGD(TAG, "Global media transmission stopped successfully");

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when its source sets the new `psram_stack_ok` in `media_stream_audio_capture_t`. The built-in
   I2S mic sets it. The file source and app sources keep an internal stack, so the saving with
   them is 6 KB. `kvs_utils` adds `THREAD_CREATE_EX_PRI_EXT` for this.
+- A failed media start now stops the senders and captures it had started.
 
 ## [1.0.0-rc1] - 2026-11-23
 
