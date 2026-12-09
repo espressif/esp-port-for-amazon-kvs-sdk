@@ -47,6 +47,7 @@ struct video_sink_s {
     char                    name[SINK_NAME_LEN];
     video_sink_encoded_fn_t on_frame;
     void                   *user;
+    video_sink_can_accept_fn_t can_accept;
 
     bool                    enabled;
     /* Armed on enable; frames are withheld until the next keyframe opens it. See
@@ -126,6 +127,7 @@ esp_err_t video_sink_register(const video_sink_config_t *cfg, video_sink_handle_
         strlcpy(s->name, cfg->name, sizeof(s->name));
         s->on_frame = cfg->on_frame;
         s->user = cfg->user;
+        s->can_accept = cfg->can_accept;
         s->enabled = false;
         *out = s;
         sink_unlock();
@@ -188,6 +190,26 @@ esp_err_t video_sink_set_enabled(video_sink_handle_t sink, bool enabled)
 bool video_sink_any_enabled(void)
 {
     return s_enabled_count > 0;
+}
+
+bool video_sink_any_can_accept(void)
+{
+    if (s_lock == NULL || s_enabled_count == 0) {
+        return true;
+    }
+    bool room = false;
+    sink_lock();
+    /* Ask every enabled sink, even after one has room, so each one's check runs once per
+     * picture whatever the registration order. */
+    for (int i = 0; i < CONFIG_VIDEO_SINK_MAX; i++) {
+        struct video_sink_s *s = &s_sinks[i];
+        if (s->in_use && s->enabled) {
+            const bool ok = (s->can_accept == NULL) || s->can_accept(s->user);
+            room = room || ok;
+        }
+    }
+    sink_unlock();
+    return room;
 }
 
 uint32_t video_sink_take_window_us(void)

@@ -37,7 +37,8 @@
 #define MEDIA_STREAM_HAS_JPEG_SNAPSHOT       0
 #endif
 
-/* Targets with the H.264 hardware encoder. */
+/* Targets with the H.264 hardware encoder. Keep in lockstep with the
+ * "Hardware H.264 encoder" menu in ../Kconfig.projbuild. */
 #if CONFIG_IDF_TARGET_ESP32P4
 #define MEDIA_STREAM_HAS_HW_H264_ENC         1
 #else

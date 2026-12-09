@@ -36,6 +36,11 @@ void video_sink_dispatch(const video_frame_t *frame);
  */
 bool video_sink_any_enabled(void);
 
+/* True when at least one enabled sink has room for the next frame (or has no room
+ * check). Calls the room check of every enabled sink. The encoder skips a picture when
+ * this is false. */
+bool video_sink_any_can_accept(void);
+
 /**
  * @brief Total microseconds spent in sink callbacks since the last call, and reset.
  *
