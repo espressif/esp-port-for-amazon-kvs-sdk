@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about 0.25 MB. Audio keeps the same time at one packet per 20 ms frame. With UVC
   H.264 passthrough the video default is 4 Mbit/s. Raise
   `CONFIG_KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS` for a camera that sends more.
+- The P4 WebRTC examples build mbedTLS at -O2 and use lwIP core locking with the tcpip
+  task on CPU0, 128 KB of internal RAM kept free, and an esp_hosted SDIO TX queue of 64.
+  `network_adapter` uses an A-MPDU TX window of 16. With several viewers a queue of 20
+  dropped frames on key frame bursts. `kvs_webrtc` and `app_webrtc` no longer fail on
+  GCC's `stringop-truncation` warning, which an app built at -O2 raises in webrtc-c.
+- `webrtc_classic` on the P4 allows 5 sessions with 32 lwIP sockets. Before, it allowed 2
+  sessions, so a third viewer was refused. `CONFIG_KVS_MAX_CONCURRENT_STREAMS` accepts up to 10.
 - SNTP time sync moved from `esp_webrtc_utils` to the examples' `app_common`, as
   `app_time.h`. `esp_webrtc_time_sntp_time_sync_and_wait()` and `_no_wait()` are now
   `app_time_sync_and_wait()` and `app_time_sync_no_wait()`.
