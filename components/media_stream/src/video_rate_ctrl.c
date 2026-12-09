@@ -39,6 +39,20 @@ typedef struct {
     uint8_t pct;   /* bitrate as % of max_bitrate_bps */
 } vrate_rung_t;
 
+#if CONFIG_VIDEO_RATE_CTRL_GENTLE
+/* Bitrate first, about 15% per rung, at the camera's frame rate. The frame rate
+ * comes down only on the last three rungs. */
+static const vrate_rung_t LADDER[] = {
+    {  0, 100 },  /* L0 */
+    {  0,  85 },  /* L1 */
+    {  0,  72 },  /* L2 */
+    {  0,  61 },  /* L3 */
+    {  0,  52 },  /* L4 */
+    { 20,  44 },  /* L5 */
+    { 16,  37 },  /* L6 */
+    { 12,  31 },  /* L7 - survival floor */
+};
+#else
 static const vrate_rung_t LADDER[] = {
     {  0, 100 },  /* L0 - full quality: fps 0 means the camera's native rate,
                    *      whatever the driver reported, so this rung is not
@@ -52,6 +66,7 @@ static const vrate_rung_t LADDER[] = {
     { 12,  18 },  /* L6 */
     { 12,  10 },  /* L7 - survival floor */
 };
+#endif
 #define LADDER_N             (sizeof(LADDER) / sizeof(LADDER[0]))
 
 /* The camera rate LADDER's fps column is written for. An encoder capped below its camera's
@@ -63,7 +78,11 @@ static const vrate_rung_t LADDER[] = {
 /* Start mid-ladder, not at the top: slamming full bitrate into a link that
  * hasn't settled (ICE/TURN still negotiating) is what triggers the initial
  * congestion collapse. Begin gentle, recover upward only if the link earns it. */
+#if CONFIG_VIDEO_RATE_CTRL_GENTLE
+#define START_LEVEL          0   /* start at full rate; step down on evidence */
+#else
 #define START_LEVEL          3
+#endif
 
 /* Where a controller starts when fps is NOT ours to lower (UVC H.264
  * passthrough). START_LEVEL's reasoning inverts there.
@@ -604,6 +623,9 @@ static void vrate_rearbitrate(int64_t now)
  * actually moved, so the caller can log it AFTER dropping the lock. */
 static bool vrate_step_down(struct video_rate_ctrl_s *h, uint32_t jump)
 {
+#if CONFIG_VIDEO_RATE_CTRL_GENTLE
+    jump = 1;   /* one rung per step: no severity-scaled dives */
+#endif
     h->healthy_since_us = 0;
     h->healthy_reports  = 0;
     /* Nothing this controller decides can reach the encoder, so moving its rung

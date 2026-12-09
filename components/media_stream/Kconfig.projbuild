@@ -484,6 +484,15 @@ menu "Media Stream Configuration"
                 is resolution-independent and therefore means something very different
                 at 320x240 than at 1080p.
 
+        config VIDEO_RATE_CTRL_GENTLE
+            bool "Gentle rate control (bitrate first, small steps)"
+            default n
+            help
+                Start at the full bitrate and step down about 15% at a time, one
+                rung per step, keeping the camera's frame rate until the last three
+                rungs. The default ladder starts at half the bitrate, cuts the frame
+                rate first and can drop several rungs at once.
+
         config VIDEO_RATE_CTRL_MAX
             int "Maximum number of video rate controllers"
             range 1 8
