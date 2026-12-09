@@ -97,7 +97,13 @@ STATUS gatherIceServerStats(PRtcPeerConnection pPeerConnection, UINT32 iceUriCou
     rtcmetrics.requestedTypeOfStats = RTC_STATS_TYPE_ICE_SERVER;
     for (; j < iceUriCount; j++) {
         rtcmetrics.rtcStatsObject.iceServerStats.iceServerIndex = j;
-        CHK_STATUS(rtcPeerConnectionGetMetrics(pPeerConnection, NULL, &rtcmetrics));
+        retStatus = rtcPeerConnectionGetMetrics(pPeerConnection, NULL, &rtcmetrics);
+        if (retStatus == STATUS_ICE_SERVER_INDEX_INVALID) {
+            // Past the last server this peer connection has: not an error.
+            retStatus = STATUS_SUCCESS;
+            break;
+        }
+        CHK_STATUS(retStatus);
         DLOGD("ICE Server URL: %s", rtcmetrics.rtcStatsObject.iceServerStats.url);
         DLOGD("ICE Server port: %d", rtcmetrics.rtcStatsObject.iceServerStats.port);
         DLOGD("ICE Server protocol: %s", rtcmetrics.rtcStatsObject.iceServerStats.protocol);

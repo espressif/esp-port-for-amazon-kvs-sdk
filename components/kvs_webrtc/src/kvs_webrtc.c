@@ -101,7 +101,7 @@ static VOID kvs_senderBandwidthEstimationHandler(UINT64 customData, UINT32 txByt
 static STATUS kvs_create_and_send_offer(kvs_pc_session_t* session);
 
 // Forward declarations for internal KVS peer connection functions
-static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, PRtcPeerConnection* ppRtcPeerConnection);
+static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, bool host_only, PRtcPeerConnection* ppRtcPeerConnection);
 static STATUS kvs_setupMediaTracks(kvs_pc_session_t* session);
 static STATUS kvs_handleOffer(kvs_pc_session_t* session, webrtc_message_t* message);
 static STATUS kvs_handleAnswer(kvs_pc_session_t* session, webrtc_message_t* message);
@@ -113,6 +113,14 @@ static STATUS kvs_getOrCreateCertificate(kvs_pc_client_t* client, PRtcCertificat
 static STATUS kvs_startIceStats(kvs_pc_client_t* client);
 static STATUS kvs_stopIceStats(kvs_pc_client_t* client);
 
+/* TURN servers to add to the open sessions. The setter copies them from the
+ * client config under ice_servers_lock, so the walk over the sessions never
+ * reads the shared array. */
+typedef struct {
+    RtcIceServer *turn_servers;
+    UINT32 turn_count;
+} kvs_ice_update_t;
+
 /**
  * @brief Callback for applying new ICE servers to existing sessions
  * This is called for each active session when ICE servers are updated
@@ -121,71 +129,38 @@ static STATUS kvs_stopIceStats(kvs_pc_client_t* client);
 static STATUS kvs_applyNewIceServersCallback(UINT64 callerData, PHashEntry pHashEntry)
 {
     STATUS retStatus = STATUS_SUCCESS;
-    kvs_pc_client_t* client = (kvs_pc_client_t*)HANDLE_TO_POINTER(callerData);
+    kvs_ice_update_t *update = (kvs_ice_update_t *) HANDLE_TO_POINTER(callerData);
     kvs_pc_session_t* session = NULL;
-    RtcIceServer* newTurnServers = NULL;
-    UINT32 newTurnServerCount = 0;
-    UINT32 turnServerIndex = 0;
 
-    CHK(client != NULL && pHashEntry != NULL, STATUS_NULL_ARG);
+    CHK(update != NULL && pHashEntry != NULL, STATUS_NULL_ARG);
 
     session = (kvs_pc_session_t*)HANDLE_TO_POINTER(pHashEntry->value);
     CHK(session != NULL, STATUS_NULL_ARG);
 
     // A session that is being torn down gets no new servers. Skip it, so the
-    // iteration goes on to the other sessions.
-    if (session->terminated || session->peer_connection == NULL) {
+    // iteration goes on to the other sessions. A LAN session stays host-only.
+    if (session->terminated || session->peer_connection == NULL || session->host_only) {
         CHK(FALSE, retStatus);
     }
 
-    // Extract only TURN servers for dynamic update (STUN servers are typically already applied)
-    if (client->config.ice_servers != NULL && client->config.ice_server_count > 0) {
-        // First pass: count TURN servers
-        for (UINT32 i = 0; i < client->config.ice_server_count; i++) {
-            RtcIceServer *server = &((RtcIceServer*)client->config.ice_servers)[i];
-            if (STRNCMPI(server->urls, "turn:", 5) == 0 || STRNCMPI(server->urls, "turns:", 6) == 0) {
-                newTurnServerCount++;
-            }
-        }
+    if (update->turn_count == 0) {
+        DLOGI("No TURN servers in the update, only STUN (already applied)");
+        CHK(FALSE, retStatus);
+    }
 
-        // If we have TURN servers, prepare them for dynamic update
-        if (newTurnServerCount > 0) {
-            newTurnServers = (RtcIceServer*)MEMCALLOC(newTurnServerCount, SIZEOF(RtcIceServer));
-            CHK(newTurnServers != NULL, STATUS_NOT_ENOUGH_MEMORY);
+    // Dynamic update: iceAgentAddIceServers will skip TURN relay candidate creation
+    // if ICE has already reached CONNECTED state, avoiding the race condition.
+    DLOGI("Adding %" PRIu32 " TURN servers to peer connection: %s", update->turn_count, session->peer_id);
 
-            // Second pass: copy TURN servers
-            for (UINT32 i = 0; i < client->config.ice_server_count; i++) {
-                RtcIceServer *server = &((RtcIceServer*)client->config.ice_servers)[i];
-                if (STRNCMPI(server->urls, "turn:", 5) == 0 || STRNCMPI(server->urls, "turns:", 6) == 0) {
-                    MEMCPY(&newTurnServers[turnServerIndex], server, SIZEOF(RtcIceServer));
-                    DLOGI("TURN server %" PRIu32 ": %s", turnServerIndex, server->urls);
-                    turnServerIndex++;
-                }
-            }
-
-            // Dynamic update: iceAgentAddIceServers will skip TURN relay candidate creation
-            // if ICE has already reached CONNECTED state, avoiding the race condition.
-            DLOGI("Adding %" PRIu32 " TURN servers to peer connection: %s", newTurnServerCount, session->peer_id);
-
-            STATUS updateStatus = peerConnectionUpdateIceServers(session->peer_connection,
-                                                               newTurnServers,
-                                                               newTurnServerCount);
-
-            if (STATUS_FAILED(updateStatus)) {
-                ESP_LOGW(TAG, "Failed to add TURN servers to peer connection %s: 0x%08" PRIx32,
-                         session->peer_id, updateStatus);
-            }
-        } else {
-            DLOGI("No TURN servers in the update, only STUN (already applied)");
-        }
-    } else {
-        DLOGI("No ICE servers in client configuration");
+    STATUS updateStatus = peerConnectionUpdateIceServers(session->peer_connection,
+                                                         update->turn_servers,
+                                                         update->turn_count);
+    if (STATUS_FAILED(updateStatus)) {
+        ESP_LOGW(TAG, "Failed to add TURN servers to peer connection %s: 0x%08" PRIx32,
+                 session->peer_id, updateStatus);
     }
 
 CleanUp:
-    if (newTurnServers != NULL) {
-        SAFE_MEMFREE(newTurnServers);
-    }
     return retStatus;
 }
 
@@ -203,18 +178,17 @@ static WEBRTC_STATUS kvs_pc_set_ice_servers(void *pPeerConnectionClient, void *i
     kvs_pc_client_t *client_data = NULL;
     UINT32 activeSessionCount = 0;
     BOOL statsLocked = FALSE;
+    RtcIceServer *dst = NULL;
+    RtcIceServer *old = NULL;
+    kvs_ice_update_t update = {0};
 
     CHK(pPeerConnectionClient != NULL, STATUS_NULL_ARG);
 
     client_data = (kvs_pc_client_t *)pPeerConnectionClient;
     CHK(client_data->initialized, STATUS_INVALID_OPERATION);
+    CHK(IS_VALID_MUTEX_VALUE(client_data->ice_servers_lock), STATUS_INVALID_OPERATION);
 
     DLOGI("Updating ICE servers (new count: %" PRIu32 ")", ice_count);
-
-    // Free any existing ICE servers (always heap-allocated or NULL)
-    if (client_data->config.ice_servers != NULL && client_data->config.ice_servers != ice_servers) {
-        SAFE_MEMFREE(client_data->config.ice_servers);
-    }
 
     // Deep-copy ICE servers if supplied so caller's storage can be ephemeral
     if (ice_servers != NULL && ice_count > 0) {
@@ -224,30 +198,51 @@ static WEBRTC_STATUS kvs_pc_set_ice_servers(void *pPeerConnectionClient, void *i
         // TURN URLs (relay fails on cellular). Copy field-by-field, bounded by
         // the destination (RtcIceServer) field sizes.
         app_webrtc_ice_server_t *src = (app_webrtc_ice_server_t *) ice_servers;
-        RtcIceServer *dst = (RtcIceServer *) MEMCALLOC(ice_count, SIZEOF(RtcIceServer));
-        if (dst != NULL) {
-            for (UINT32 i = 0; i < ice_count; i++) {
-                STRNCPY(dst[i].urls, src[i].urls, SIZEOF(dst[i].urls) - 1);
-                dst[i].urls[SIZEOF(dst[i].urls) - 1] = '\0';
-                STRNCPY(dst[i].username, src[i].username, SIZEOF(dst[i].username) - 1);
-                dst[i].username[SIZEOF(dst[i].username) - 1] = '\0';
-                STRNCPY(dst[i].credential, src[i].credential, SIZEOF(dst[i].credential) - 1);
-                dst[i].credential[SIZEOF(dst[i].credential) - 1] = '\0';
-                DLOGI("ICE server %" PRIu32 ": %s", i, dst[i].urls);
-            }
-            client_data->config.ice_servers = dst;
-            client_data->config.ice_server_count = ice_count;
-            client_data->ice_servers_cleared = false;
-        } else {
-            client_data->config.ice_servers = NULL;
-            client_data->config.ice_server_count = 0;
+        dst = (RtcIceServer *) MEMCALLOC(ice_count, SIZEOF(RtcIceServer));
+        if (dst == NULL) {
             ESP_LOGW(TAG, "Failed to allocate memory for ICE servers");
             CHK(FALSE, STATUS_NOT_ENOUGH_MEMORY);
         }
-    } else {
-        client_data->config.ice_servers = NULL;
-        client_data->config.ice_server_count = 0;
-        client_data->ice_servers_cleared = true;
+        for (UINT32 i = 0; i < ice_count; i++) {
+            STRNCPY(dst[i].urls, src[i].urls, SIZEOF(dst[i].urls) - 1);
+            dst[i].urls[SIZEOF(dst[i].urls) - 1] = '\0';
+            STRNCPY(dst[i].username, src[i].username, SIZEOF(dst[i].username) - 1);
+            dst[i].username[SIZEOF(dst[i].username) - 1] = '\0';
+            STRNCPY(dst[i].credential, src[i].credential, SIZEOF(dst[i].credential) - 1);
+            dst[i].credential[SIZEOF(dst[i].credential) - 1] = '\0';
+            DLOGI("ICE server %" PRIu32 ": %s", i, dst[i].urls);
+            if (STRNCMPI(dst[i].urls, "turn:", 5) == 0 || STRNCMPI(dst[i].urls, "turns:", 6) == 0) {
+                update.turn_count++;
+            }
+        }
+
+        // The TURN servers for the open sessions, copied while dst is still ours.
+        if (update.turn_count > 0) {
+            update.turn_servers = (RtcIceServer *) MEMCALLOC(update.turn_count, SIZEOF(RtcIceServer));
+            CHK(update.turn_servers != NULL, STATUS_NOT_ENOUGH_MEMORY);
+            UINT32 t = 0;
+            for (UINT32 i = 0; i < ice_count; i++) {
+                if (STRNCMPI(dst[i].urls, "turn:", 5) == 0 || STRNCMPI(dst[i].urls, "turns:", 6) == 0) {
+                    MEMCPY(&update.turn_servers[t++], &dst[i], SIZEOF(RtcIceServer));
+                }
+            }
+        }
+    }
+
+    // Swap the shared array under the lock. Readers copy out of it under the
+    // same lock, so the old array is freed only after the swap.
+    bool cleared = (dst == NULL);
+    MUTEX_LOCK(client_data->ice_servers_lock);
+    old = (RtcIceServer *) client_data->config.ice_servers;
+    client_data->config.ice_servers = dst;
+    client_data->config.ice_server_count = (dst != NULL) ? ice_count : 0;
+    client_data->ice_servers_cleared = cleared;
+    MUTEX_UNLOCK(client_data->ice_servers_lock);
+    dst = NULL;
+    if (old != NULL && old != (RtcIceServer *) ice_servers) {
+        SAFE_MEMFREE(old);
+    }
+    if (cleared) {
         ESP_LOGI(TAG, "Cleared ICE servers for KVS peer connection client");
     }
 
@@ -259,14 +254,7 @@ static WEBRTC_STATUS kvs_pc_set_ice_servers(void *pPeerConnectionClient, void *i
         CHK_STATUS(hashTableGetCount(client_data->activeSessions, &activeSessionCount));
         if (activeSessionCount > 0) {
             DLOGI("Progressive ICE: applying new ICE servers to %" PRIu32 " existing sessions", activeSessionCount);
-            CHK_STATUS(hashTableIterateEntries(client_data->activeSessions, POINTER_TO_HANDLE(client_data), kvs_applyNewIceServersCallback));
-        }
-    } else if (client_data->activeSessions != NULL) {
-        // Fallback without synchronization if statsLock is invalid
-        CHK_STATUS(hashTableGetCount(client_data->activeSessions, &activeSessionCount));
-        if (activeSessionCount > 0) {
-            DLOGI("Progressive ICE: applying new ICE servers to %" PRIu32 " existing sessions", activeSessionCount);
-            CHK_STATUS(hashTableIterateEntries(client_data->activeSessions, POINTER_TO_HANDLE(client_data), kvs_applyNewIceServersCallback));
+            CHK_STATUS(hashTableIterateEntries(client_data->activeSessions, POINTER_TO_HANDLE(&update), kvs_applyNewIceServersCallback));
         }
     }
 
@@ -276,6 +264,8 @@ CleanUp:
     if (statsLocked) {
         MUTEX_UNLOCK(client_data->statsLock);
     }
+    SAFE_MEMFREE(dst);
+    SAFE_MEMFREE(update.turn_servers);
     if (STATUS_FAILED(retStatus)) {
         ESP_LOGE(TAG, "Failed to update ICE servers: 0x%08" PRIx32, (UINT32) retStatus);
     }
@@ -420,6 +410,9 @@ static WEBRTC_STATUS kvs_pc_init(void *pc_cfg, void **ppPeerConnectionClient)
     // Create ICE state cleanup mutex to ensure atomicity during session cleanup
     client_data->ice_state_cleanup_mutex = MUTEX_CREATE(FALSE);
     CHK(IS_VALID_MUTEX_VALUE(client_data->ice_state_cleanup_mutex), STATUS_INVALID_OPERATION);
+
+    client_data->ice_servers_lock = MUTEX_CREATE(FALSE);
+    CHK(IS_VALID_MUTEX_VALUE(client_data->ice_servers_lock), STATUS_INVALID_OPERATION);
 
     // Initialize timer queue for KVS operations
     CHK_STATUS(timerQueueCreateEx(&client_data->timer_queue, "kvsPeerConnTmr", 8 * 1024));
@@ -576,6 +569,7 @@ static WEBRTC_STATUS kvs_pc_create_session(void *pPeerConnectionClient,
     session->peer_id[SIZEOF(session->peer_id) - 1] = '\0';
     session->is_initiator = is_initiator;
     session->terminated = FALSE;
+    session->host_only = app_webrtc_is_local_peer(peer_id);
     session->start_time = GETTIME();
     ATOMIC_STORE_BOOL(&session->media_started, FALSE);
     session->last_kvs_state = 0;  // No state yet
@@ -657,7 +651,7 @@ static WEBRTC_STATUS kvs_pc_create_session(void *pPeerConnectionClient,
     session->rtc_metrics_history.sessionStartTime = session->start_time;
 
         // Create the actual KVS peer connection
-    CHK_STATUS(kvs_initializePeerConnection(client_data, &session->peer_connection));
+    CHK_STATUS(kvs_initializePeerConnection(client_data, session->host_only, &session->peer_connection));
 
     // Set up callbacks
     CHK_STATUS(peerConnectionOnIceCandidate(session->peer_connection, POINTER_TO_HANDLE(session), onIceCandidateHandler));
@@ -919,8 +913,11 @@ SkipCleanup:
         ESP_LOGD(TAG, "Gathering final ICE server stats for peer: %s", session->peer_id);
 
         // Gather ICE server statistics before cleanup (only if connection is still valid)
-        if (session->client->config.ice_server_count > 0 && !session->terminated) {
-            STATUS stats_status = gatherIceServerStats(session->peer_connection, session->client->config.ice_server_count);
+        /* The ICE agent knows how many servers this session has: the ones it was
+         * created with plus TURN added later. gatherIceServerStats() stops at
+         * the first index past them. */
+        if (!session->host_only && !session->terminated) {
+            STATUS stats_status = gatherIceServerStats(session->peer_connection, MAX_ICE_SERVERS_COUNT);
             if (STATUS_FAILED(stats_status)) {
                 ESP_LOGW(TAG, "Failed to gather ICE server stats for peer %s: 0x%08" PRIx32, session->peer_id, (UINT32) stats_status);
             }
@@ -998,6 +995,11 @@ static WEBRTC_STATUS kvs_pc_free(void *pPeerConnectionClient)
     if (IS_VALID_MUTEX_VALUE(client_data->ice_state_cleanup_mutex)) {
         MUTEX_FREE(client_data->ice_state_cleanup_mutex);
         client_data->ice_state_cleanup_mutex = INVALID_MUTEX_VALUE;
+    }
+
+    if (IS_VALID_MUTEX_VALUE(client_data->ice_servers_lock)) {
+        MUTEX_FREE(client_data->ice_servers_lock);
+        client_data->ice_servers_lock = INVALID_MUTEX_VALUE;
     }
 
     // Cleanup global media state
@@ -1799,12 +1801,13 @@ void kvs_peer_connection_set_answer_timeout(uint32_t seconds)
  * @brief Initialize peer connection with proper KVS configuration
  * Equivalent to initializePeerConnection in app_webrtc.c
  */
-static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, PRtcPeerConnection* ppRtcPeerConnection)
+static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, bool host_only, PRtcPeerConnection* ppRtcPeerConnection)
 {
     ENTERS();
     STATUS retStatus = STATUS_SUCCESS;
     RtcConfiguration configuration;
     PRtcCertificate pRtcCertificate = NULL;
+    BOOL iceLocked = FALSE;
 
     CHK(client != NULL && ppRtcPeerConnection != NULL, STATUS_NULL_ARG);
 
@@ -1822,6 +1825,18 @@ static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, PRtcPeerConn
 
     // Set the ICE mode - prefer ALL; RELAY-only can be forced by upstream if needed
     configuration.iceTransportPolicy = ICE_TRANSPORT_POLICY_ALL;
+
+    if (host_only) {
+        /* A LAN peer: host candidates only. With iceServersFinal the agent does
+         * not wait for servers that never come, and refuses TURN added later. */
+        configuration.kvsRtcConfiguration.iceServersFinal = TRUE;
+        ESP_LOGI(TAG, "Creating peer connection without ICE servers (LAN peer, host candidates only)");
+        goto IceServersDone;
+    }
+
+    // Copy the shared ICE servers under their lock: set_ice_servers() may replace them.
+    MUTEX_LOCK(client->ice_servers_lock);
+    iceLocked = TRUE;
 
     // Configure ICE servers from client config when provided; fallback to public STUN
     if (client->config.ice_servers != NULL && client->config.ice_server_count > 0) {
@@ -1863,7 +1878,7 @@ static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, PRtcPeerConn
             DLOGI("ICE server %" PRIu32 ": %s", i, configuration.iceServers[i].urls);
         }
     } else if (client->ice_servers_cleared) {
-        /* ICE servers explicitly cleared (e.g. local LAN session) — host candidates only.
+        /* ICE servers explicitly cleared by the signaling layer: host candidates only.
          * Only ever reached when set_ice_servers(client, NULL, 0) called */
         ESP_LOGI(TAG, "Creating peer connection without ICE servers (host candidates only, explicitly cleared)");
     } else {
@@ -1873,6 +1888,10 @@ static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, PRtcPeerConn
         configuration.iceServers[0].credential[0] = '\0';
         DLOGI("Creating peer connection with STUN server: %s", configuration.iceServers[0].urls);
     }
+    MUTEX_UNLOCK(client->ice_servers_lock);
+    iceLocked = FALSE;
+
+IceServersDone:
 
     // Get or create a certificate for the peer connection
     CHK_STATUS(kvs_getOrCreateCertificate(client, &pRtcCertificate));
@@ -1886,6 +1905,9 @@ static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, PRtcPeerConn
     CHK_STATUS(createPeerConnection(&configuration, ppRtcPeerConnection));
 
 CleanUp:
+    if (iceLocked) {
+        MUTEX_UNLOCK(client->ice_servers_lock);
+    }
     CHK_LOG_ERR(retStatus);
 
     freeRtcCertificate(pRtcCertificate);

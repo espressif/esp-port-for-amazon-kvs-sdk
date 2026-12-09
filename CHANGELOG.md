@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `app_webrtc`: a peer whose ID starts with `CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX` (default
+  `local-`) gets no ICE servers, only host candidates. A LAN session no longer waits on DNS for the
+  default STUN server, or on the cloud for an ICE server fetch. Host-only is a property of that
+  session: the cloud sessions keep their STUN and TURN servers, and TURN fetched later is not added
+  to the LAN session.
+- `kvs_webrtc`: the shared ICE server list is replaced under a lock. A session created while
+  `set_ice_servers()` runs no longer reads a freed array.
+- `app_webrtc`: an answer goes to the session of the peer that sent it, not to the first session in
+  the list.
+
 ### Changed
 
 - The `libwebsockets` component has the same Kconfig options and defaults as the

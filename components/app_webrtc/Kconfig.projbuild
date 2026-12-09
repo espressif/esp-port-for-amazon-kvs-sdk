@@ -26,4 +26,16 @@ menu "App WebRTC Configuration"
             esp_websocket_client based signaling. Increase to 32K when using
             libwebsockets based signaling which requires more stack.
 
+    config APP_WEBRTC_LOCAL_PEER_PREFIX
+        string "Peer ID prefix of LAN (local signaling) sessions"
+        default "local-"
+        help
+            A session whose peer ID starts with this prefix was negotiated on
+            the LAN, for example over RainMaker local-control signaling. It
+            uses host candidates only: no STUN or TURN, so it needs no DNS and
+            does not wait for an ICE server fetch from the cloud.
+
+            It must match the prefix the local signaling transport gives its
+            peers. Leave it empty to treat every peer the same.
+
 endmenu

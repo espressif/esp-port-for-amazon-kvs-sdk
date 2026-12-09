@@ -81,6 +81,11 @@ typedef struct {
     /* true only after set_ice_servers(client, NULL, 0) deliberately cleared the
      * ICE configuration. */
     bool ice_servers_cleared;
+
+    /* Guards config.ice_servers, config.ice_server_count and ice_servers_cleared.
+     * set_ice_servers() replaces them from the work queue while sessions are
+     * created on the signaling thread. */
+    MUTEX ice_servers_lock;
 } kvs_pc_client_t;
 
 /**
@@ -92,6 +97,7 @@ typedef struct kvs_pc_session_s {
     char peer_id[64];
     bool is_initiator;
     bool terminated;
+    bool host_only;        // LAN peer: created with no ICE servers, and no TURN added later
     bool needs_offer;      // Flag to indicate an offer needs to be created after callbacks are set
 
     // Callbacks from app_webrtc

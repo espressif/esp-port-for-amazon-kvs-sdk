@@ -9,6 +9,8 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -392,6 +394,24 @@ typedef struct {
                                                const uint8_t *pMessage,
                                                uint32_t messageLen);
 } webrtc_peer_connection_if_t;
+
+/**
+ * @brief Whether a peer was negotiated on the LAN
+ *
+ * A LAN peer's ID starts with CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX. The local
+ * signaling transport gives its peers this prefix. Such a session uses host
+ * candidates only.
+ */
+static inline bool app_webrtc_is_local_peer(const char *peer_id)
+{
+#ifdef CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX
+    return peer_id != NULL && sizeof(CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX) > 1 &&
+           strncmp(peer_id, CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX,
+                   sizeof(CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX) - 1) == 0;
+#else
+    return false;
+#endif
+}
 
 #ifdef __cplusplus
 }

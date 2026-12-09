@@ -76,7 +76,7 @@ static void* g_kvs_webrtc_client = NULL;
 static WEBRTC_STATUS app_webrtc_on_ice_servers_updated(uint64_t customData, uint32_t newServerCount);
 
 // Progressive ICE trigger function to eliminate code duplication
-static WEBRTC_STATUS app_webrtc_trigger_progressive_ice(const char* context, bool useTurn);
+static WEBRTC_STATUS app_webrtc_trigger_progressive_ice(const char* context, const char *peer_id, bool useTurn);
 
 // Forward declarations for wrapper functions
 static WEBRTC_STATUS signalingMessageReceivedWrapper(uint64_t customData, webrtc_message_t* pWebRtcMessage);
@@ -1352,7 +1352,7 @@ STATUS signalingMessageReceived(UINT64 customData, webrtc_message_t* pWebRtcMess
                  * Trigger non-blocking ICE server refresh using progressive mechanism
                  * This gets STUN servers immediately and triggers background TURN fetching
                  */
-                app_webrtc_trigger_progressive_ice("new session", true);
+                app_webrtc_trigger_progressive_ice("new session", pWebRtcMessage->peer_client_id, true);
 
                 // Use pluggable interface
                 void* session_handle = NULL;
@@ -1442,7 +1442,13 @@ STATUS signalingMessageReceived(UINT64 customData, webrtc_message_t* pWebRtcMess
             /*
              * For viewer, session should already exist. Use unified interface to process the answer.
              */
-            pAppWebRTCSession = pSampleConfiguration->webrtcSessionList[0];
+            /* Apply the answer to the session of the peer that sent it, found
+             * by its client ID above. A KVS master sends its answer with no
+             * client ID, so a viewer with its one session takes that one. */
+            if (!peerConnectionFound && pWebRtcMessage->peer_client_id[0] == '\0' &&
+                pSampleConfiguration->streamingSessionCount == 1) {
+                pAppWebRTCSession = pSampleConfiguration->webrtcSessionList[0];
+            }
             CHK(pAppWebRTCSession != NULL, STATUS_INVALID_OPERATION);
 
             pc_interface = gWebRtcAppConfig.peer_connection_if;
@@ -1455,7 +1461,7 @@ STATUS signalingMessageReceived(UINT64 customData, webrtc_message_t* pWebRtcMess
                 /* Progressive ICE Optimization:
                  * Trigger non-blocking ICE server refresh for answer processing
                  */
-                app_webrtc_trigger_progressive_ice("answer processing", true);
+                app_webrtc_trigger_progressive_ice("answer processing", pAppWebRTCSession->peerId, true);
 
                 // Use the message directly since it's already in the right format
                 message_status = pc_interface->send_message(pAppWebRTCSession->interface_session_handle, pWebRtcMessage);
@@ -2657,7 +2663,7 @@ int app_webrtc_trigger_offer(char *pPeerId)
         /* Progressive ICE Optimization:
          * Trigger non-blocking ICE server refresh for offer creation
          */
-        app_webrtc_trigger_progressive_ice("offer creation", true);
+        app_webrtc_trigger_progressive_ice("offer creation", pPeerId, true);
 
         sessionPendingBegin(pSampleConfiguration, pPeerId);
         sessionPending = TRUE;
@@ -3118,12 +3124,22 @@ static BOOL app_webrtc_apply_immediate_ice_server(uint8_t* ice_data, int ice_len
  * full ICE servers (including TURN) from the signaling device.
  *
  * @param context Description of the context (for logging)
+ * @param peer_id The remote peer. A local (LAN) peer needs no ICE servers.
  * @param useTurn Whether to prioritize TURN servers
  * @return WEBRTC_STATUS Result of the operation
  */
-static WEBRTC_STATUS app_webrtc_trigger_progressive_ice(const char* context, bool useTurn)
+static WEBRTC_STATUS app_webrtc_trigger_progressive_ice(const char* context, const char *peer_id, bool useTurn)
 {
     ESP_LOGD(TAG, "Progressive ICE: Triggering ICE refresh for %s", context);
+
+    /* A LAN session uses host candidates only. The peer connection marks
+     * the session as host-only when it creates it, so skip the ICE server
+     * fetch, which would wait on the cloud. The shared ICE servers stay as
+     * they are for the cloud sessions. */
+    if (app_webrtc_is_local_peer(peer_id)) {
+        ESP_LOGI(TAG, "Local peer %s: no ICE server fetch for %s", peer_id, context);
+        return WEBRTC_STATUS_SUCCESS;
+    }
 
     // Check if signaling interface is available
     if (gWebRtcAppConfig.signaling_client_if == NULL || gSignalingClientData == NULL) {
@@ -3148,9 +3164,8 @@ static WEBRTC_STATUS app_webrtc_trigger_progressive_ice(const char* context, boo
             }
 
             /* If signaling returned no data and no more servers, explicitly clear
-             * ICE servers on the peer connection client. This lets the signaling
-             * layer control ICE policy (e.g. skip STUN/TURN for local LAN sessions)
-             * without app_webrtc needing to know about session locality. */
+             * ICE servers on the peer connection client. LAN sessions do not come
+             * here: they are host-only per session (see app_webrtc_is_local_peer()). */
             if (ice_data == NULL && !have_more) {
                 if (g_kvs_webrtc_client != NULL &&
                     gWebRtcAppConfig.peer_connection_if != NULL &&
