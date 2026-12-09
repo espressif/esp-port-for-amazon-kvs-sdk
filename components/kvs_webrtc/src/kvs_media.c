@@ -249,6 +249,24 @@ void* kvs_media_get_global_video_handle(void)
     return g_global_media.video_handle;
 }
 
+void* kvs_media_try_lock_global_video_handle(void)
+{
+    if (!IS_VALID_MUTEX_VALUE(g_global_media.global_media_mutex) ||
+        !MUTEX_TRYLOCK(g_global_media.global_media_mutex)) {
+        return NULL;
+    }
+    if (!g_global_media.global_media_started || g_global_media.video_handle == NULL) {
+        MUTEX_UNLOCK(g_global_media.global_media_mutex);
+        return NULL;
+    }
+    return g_global_media.video_handle;
+}
+
+void kvs_media_unlock_global_video_handle(void)
+{
+    MUTEX_UNLOCK(g_global_media.global_media_mutex);
+}
+
 /**
  * @brief Adjust video bitrate dynamically based on network conditions
  *

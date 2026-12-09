@@ -173,6 +173,20 @@ void kvs_media_cleanup_shared_state(void);
 void* kvs_media_get_global_video_handle(void);
 
 /**
+ * @brief Lock the global video capture handle for an encoder call
+ *
+ * Does not wait. Returns the handle with the global media lock held, or NULL
+ * when media is not started or a start or stop holds the lock. After a
+ * non-NULL return, call kvs_media_unlock_global_video_handle().
+ */
+void* kvs_media_try_lock_global_video_handle(void);
+
+/**
+ * @brief Release the lock taken by kvs_media_try_lock_global_video_handle()
+ */
+void kvs_media_unlock_global_video_handle(void);
+
+/**
  * @brief Set up media players for a session
  *
  * Initializes video and audio players for receiving media.
