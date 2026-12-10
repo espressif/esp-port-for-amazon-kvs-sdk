@@ -91,6 +91,15 @@ typedef struct {
 STATUS kvs_media_start_global_transmission(void* client_data, kvs_media_config_t* config);
 
 /**
+ * @brief A viewer's peer connection is connected
+ *
+ * Holds P-frames for this viewer only and requests a key frame, so the first
+ * video frame it gets is decodable. Viewers already watching are not affected.
+ * Call it before setting media_started.
+ */
+void kvs_media_arm_keyframe_for_viewer(kvs_pc_session_t *session);
+
+/**
  * @brief Stop global media transmission threads
  *
  * @param client_data Client to stop global media for

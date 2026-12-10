@@ -442,7 +442,7 @@ esp_err_t media_stream_read_frame_from_disk(uint8_t *frame_data, uint32_t *size,
  * @param frame_data Buffer to store the frame data
  * @param max_size Maximum size of the buffer
  * @param actual_size Actual size of the frame data
- * @param timestamp Timestamp of the frame
+ * @param timestamp Timestamp of the frame, in 100 ns units since the sample source started
  * @return esp_err_t ESP_OK on success
  */
 esp_err_t media_stream_get_sample_video_frame(uint8_t *frame_data, size_t max_size,
@@ -454,7 +454,7 @@ esp_err_t media_stream_get_sample_video_frame(uint8_t *frame_data, size_t max_si
  * @param frame_data Buffer to store the frame data
  * @param max_size Maximum size of the buffer
  * @param actual_size Actual size of the frame data
- * @param timestamp Timestamp of the frame
+ * @param timestamp Timestamp of the frame, in 100 ns units since the sample source started
  * @return esp_err_t ESP_OK on success
  */
 esp_err_t media_stream_get_sample_audio_frame(uint8_t *frame_data, size_t max_size,

@@ -31,6 +31,7 @@
 #include "video_rate_ctrl.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "message_queue.h"
 #include "fileio.h"
 #include <com/amazonaws/kinesis/video/webrtcclient/Include.h>
@@ -93,6 +94,13 @@ static volatile ATOMIC_BOOL g_sender_wait_for_idr = TRUE;
 static UINT32 g_sender_resync_skipped;
 
 #define KVS_VIDEO_SINK_QUEUE_DEPTH CONFIG_KVS_WEBRTC_VIDEO_QUEUE_DEPTH
+
+/* Longest wait of the video sender for statsLock before a frame is dropped (see
+ * kvs_iterate_sessions_send_frame). An audio write holds the lock for a few ms,
+ * a key-frame write for up to about 57 ms. The audio sender does not wait: its
+ * timestamps come from the time it dequeues, so a wait would bunch them. */
+#define DISPATCH_LOCK_WAIT_MS 60
+static UINT32 s_dispatch_lock_drops;
 
 /* One PSRAM block per queued frame: this header, then the encoded bytes. Owned by the
  * queue entry, then by the sender thread, which frees it after the send. */
@@ -185,7 +193,7 @@ static void kvs_video_q_drain(void)
 /* Global media thread functions - following KVS official pattern */
 static PVOID kvs_global_video_sender_thread(PVOID args);
 static PVOID kvs_global_audio_sender_thread(PVOID args);
-static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video);
+static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video, PUINT64 pLockWait);
 
 /* Sample file fallback functions (used by global threads) */
 // Note: Old per-session functions removed - replaced by global media threads
@@ -399,6 +407,26 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
     startTime = esp_timer_get_time() * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;
     UINT64 video_frame_index = 0;  /* Local frame counter for video */
     last_send_time_us = 0; // Initialize frame timing
+    /* RTP time follows the frame's own timestamp (set when the encoder emits it),
+     * not the time this loop reaches it. A stall here would otherwise bunch the
+     * timestamps of the frames queued behind it, and the viewer, which schedules
+     * playout by timestamp, would hold and drop them.
+     * Both tracks keep the esp_timer time base of audio:
+     * - a frame stamped on esp_timer (the P4 grabber) is used as is;
+     * - a frame stamped on another clock is placed with the smallest
+     *   (dequeue time - timestamp) seen, so time spent in s_video_q is not
+     *   carried forward. A clock step (backwards, or forwards by more than 1 s)
+     *   places it again. */
+    BOOL have_frame_offset = FALSE;
+    INT64 frame_offset_us = 0, prev_pts_us = -1;
+    UINT64 prev_frame_us = 0;
+    INT64 prev_loop_us = 0;
+    UINT32 stall_logs = 0;
+    /* A gap longer than this is logged as a stall: 4 frame intervals, at least 150 ms */
+    INT64 stall_us = (INT64) (frame_duration_100ns / HUNDREDS_OF_NANOS_IN_A_MICROSECOND) * 4;
+    if (stall_us < 150000) {
+        stall_us = 150000;
+    }
 
     while (!ATOMIC_LOAD_BOOL(&g_global_media.terminated)) {
         BOOL frame_available = FALSE;
@@ -429,9 +457,48 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
             video_frame_index++;
             frame.index = (UINT32)video_frame_index;
 
-            /* Use real-time timestamp - matches actual production rate. Not affected by time sync */
-            frame.presentationTs = (esp_timer_get_time() * HUNDREDS_OF_NANOS_IN_A_MICROSECOND) - startTime;
+            {
+                INT64 now_us = esp_timer_get_time();
+                INT64 start_us = (INT64) (startTime / HUNDREDS_OF_NANOS_IN_A_MICROSECOND);
+                INT64 ts_us = (INT64) video_item->timestamp;
+                INT64 pts_us;
+                if (ts_us >= start_us - 1000000 && ts_us <= now_us) {
+                    pts_us = ts_us - start_us;   /* stamped on esp_timer */
+                } else {
+                    INT64 offset_us = now_us - ts_us;
+                    BOOL clock_step = prev_pts_us >= 0 &&
+                                      (ts_us < (INT64) prev_frame_us || ts_us - (INT64) prev_frame_us > 1000000);
+                    if (!have_frame_offset || clock_step || offset_us < frame_offset_us) {
+                        have_frame_offset = TRUE;
+                        frame_offset_us = offset_us;
+                    }
+                    pts_us = ts_us + frame_offset_us - start_us;
+                }
+                /* Never backwards: the viewer drops a frame older than the last one */
+                if (pts_us <= prev_pts_us) {
+                    pts_us = prev_pts_us + 1;
+                }
+                if (pts_us < 0) {
+                    pts_us = 0;
+                }
+                prev_pts_us = pts_us;
+                frame.presentationTs = (UINT64) pts_us * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;
+            }
             frame.decodingTs = frame.presentationTs;
+            {
+                /* Name the side of a stall: a gap between frames from the encoder, or a
+                 * gap between turns of this loop. At most 20 lines per sender run. */
+                INT64 now_us = esp_timer_get_time();
+                INT64 frame_gap_us = prev_loop_us ? (INT64) (video_item->timestamp - prev_frame_us) : 0;
+                INT64 loop_gap_us = prev_loop_us ? now_us - prev_loop_us : 0;
+                if ((frame_gap_us > stall_us || loop_gap_us > stall_us) && stall_logs < 20) {
+                    stall_logs++;
+                    ESP_LOGW(TAG, "video stall: encoder gap %" PRId64 " ms, sender gap %" PRId64 " ms, queued %d, frame %" PRIu64,
+                             frame_gap_us / 1000, loop_gap_us / 1000, message_queue_get_count(s_video_q), video_frame_index);
+                }
+                prev_frame_us = video_item->timestamp;
+                prev_loop_us = now_us;
+            }
 
             /* TX H.264 NAL accounting on key frames. Inline Annex-B scan
              * rather than cross-component dep on media_stream's h264_nalu_utils.
@@ -549,8 +616,10 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
 
             // Send frame to ALL sessions - measure time to detect bottleneck
             UINT64 sendStart = GETTIME();
-            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, TRUE);
-            UINT64 sendDuration = GETTIME() - sendStart;
+            UINT64 lockWait = 0;
+            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, TRUE, &lockWait);
+            /* The send work only: a wait for statsLock is not network congestion */
+            UINT64 sendDuration = GETTIME() - sendStart - lockWait;
 
             if (STATUS_FAILED(send_status)) {
                 ESP_LOGW(TAG, "Failed to send frame to sessions: 0x%08" PRIx32, (UINT32)send_status);
@@ -738,7 +807,7 @@ static PVOID kvs_global_audio_sender_thread(PVOID args)
 
             // Send frame to ALL sessions - measure time to detect bottleneck
             UINT64 sendStart = GETTIME();
-            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, FALSE);
+            STATUS send_status = kvs_iterate_sessions_send_frame(&frame, FALSE, NULL);
             UINT64 sendDuration = GETTIME() - sendStart;
 
             if (STATUS_FAILED(send_status)) {
@@ -817,6 +886,17 @@ static STATUS kvs_session_frame_callback(UINT64 callerData, PHashEntry pHashEntr
     if (!ATOMIC_LOAD_BOOL(&session->media_started)) {
         diag_drop_reason_count[3]++;
         goto DiagLog;
+    }
+
+    /* A new viewer starts on a key frame. Checked here, per viewer, so a P-frame
+     * already past the sender's checks can not reach it first either. */
+    if (frame->trackId == DEFAULT_VIDEO_TRACK_ID && ATOMIC_LOAD_BOOL(&session->wait_for_keyframe)) {
+        if ((frame->flags & FRAME_FLAG_KEY_FRAME) == FRAME_FLAG_NONE) {
+            diag_drop_reason_count[3]++;
+            goto DiagLog;
+        }
+        ATOMIC_STORE_BOOL(&session->wait_for_keyframe, FALSE);
+        ESP_LOGI(TAG, "First video frame to peer=%s is a key frame", session->peer_id);
     }
 
     // Determine which transceiver to use based on frame track ID
@@ -903,7 +983,7 @@ DiagLog:
  * @brief Iterate through all active sessions and send frame - equivalent to kvsWebRTCClientMaster.c loop
  * This is the KEY function that implements the official KVS pattern
  */
-static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video)
+static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video, PUINT64 pLockWait)
 {
     static UINT32 diag_dispatch_drop[5] = {0};  /* 0=no_sessions, 1=statslock_invalid, 2=statslock_busy, 3=null_table, 4=empty_table */
     static UINT64 diag_dispatch_last_log = 0;
@@ -936,9 +1016,43 @@ static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video)
         goto CleanUp;
     }
 
-    if (!MUTEX_TRYLOCK(client->statsLock)) {
+    /* statsLock is shared with the other sender task, the metrics timer and session
+     * setup and teardown. A skipped P-frame leaves the viewer decoding against a
+     * missing reference until the next key frame, which shows as smearing on motion.
+     * So the video sender waits for the lock for up to DISPATCH_LOCK_WAIT_MS. A frame
+     * that still cannot get it is dropped the clean way: the sender waits for a key
+     * frame and requests one. The audio sender only tries the lock. No holder of
+     * this lock waits on the sender tasks, so the bounded wait cannot deadlock. */
+    BOOL dispatchLocked = FALSE;
+    INT64 waitStartUs = esp_timer_get_time();
+    INT64 waitedUs = 0;
+    for (;;) {
+        if (MUTEX_TRYLOCK(client->statsLock)) {
+            dispatchLocked = TRUE;
+            break;
+        }
+        waitedUs = esp_timer_get_time() - waitStartUs;
+        if (!is_video || waitedUs >= DISPATCH_LOCK_WAIT_MS * 1000LL || ATOMIC_LOAD_BOOL(&g_global_media.terminated)) {
+            break;
+        }
+        /* At least one tick, so a lower-priority holder gets to run and release it */
+        vTaskDelay(1);
+    }
+    if (pLockWait != NULL) {
+        *pLockWait = (UINT64) (esp_timer_get_time() - waitStartUs) * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;
+    }
+    if (!dispatchLocked) {
+        UINT32 drops = __atomic_add_fetch(&s_dispatch_lock_drops, 1, __ATOMIC_RELAXED);
         diag_dispatch_drop[2]++;
-        ESP_LOGD(TAG, "Sender: statsLock busy, skipping frame dispatch to avoid deadlock");
+        if (is_video) {
+            ATOMIC_STORE_BOOL(&g_sender_wait_for_idr, TRUE);
+            video_capture_request_keyframe();
+        }
+        /* Rate-limited: console output slows the senders further */
+        if (drops == 1 || (drops % 50) == 0) {
+            ESP_LOGW(TAG, "Sender: statsLock busy for %" PRId64 " ms, %s frame dropped (total %" PRIu32 ")",
+                     waitedUs / 1000, is_video ? "video" : "audio", drops);
+        }
         retStatus = STATUS_SUCCESS;
         goto CleanUp;
     }
@@ -987,6 +1101,19 @@ CleanUp:
 }
 
 /* Public API implementations following KVS official pattern */
+
+void kvs_media_arm_keyframe_for_viewer(kvs_pc_session_t *session)
+{
+    /* One sender serves every viewer, so a viewer that joins mid-GOP would get
+     * P-frames it cannot decode. Hold them for this viewer only, and ask the
+     * encoder for a key frame now instead of waiting out the GOP. A source that
+     * can not make one on request (UVC passthrough, some stubs) leaves this
+     * viewer waiting for its next key frame. */
+    ATOMIC_STORE_BOOL(&session->wait_for_keyframe, TRUE);
+    if (video_capture_request_keyframe() != ESP_OK) {
+        ESP_LOGD(TAG, "key frame request failed; viewer waits for the next key frame");
+    }
+}
 
 /**
  * @brief Start global media transmission threads (called once at client level)

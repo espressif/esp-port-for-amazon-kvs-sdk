@@ -1236,6 +1236,9 @@ static VOID onConnectionStateChangeHandler(UINT64 customData, RTC_PEER_CONNECTIO
         case RTC_PEER_CONNECTION_STATE_CONNECTED:
             peer_state = WEBRTC_PEER_STATE_CONNECTED;
             ESP_LOGI(TAG, "Media started for peer=%s", session->peer_id);
+            /* Its first video frame must be a key frame. Arm before media_started,
+             * so the sender cannot reach this session first. */
+            kvs_media_arm_keyframe_for_viewer(session);
             ATOMIC_STORE_BOOL(&session->media_started, TRUE);
             // Latched for the liveness watchdog: last_kvs_state is current state, so
             // any later re-entry into CONNECTING (SDK bump, restartIce) would other-
