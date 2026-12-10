@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A socket no longer closes when its transmit queue stays full: `ENOMEM` from `sendto()`
+  is retried like `ENOBUFS` and then drops the packet only. The `ENOBUFS` check also read
+  `errno` instead of the saved error code (patch 0001).
 - `kvs_webrtc` sends the first viewer's SDP answer without waiting for the camera,
   encoder and mic. It starts them on a separate thread while the answer goes out. On
   a P4X-EYE the first session after boot gets its answer in about 65 ms instead of
