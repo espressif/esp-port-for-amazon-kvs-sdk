@@ -1,2 +1,3 @@
 # libwebsockets signaling instead of esp_websocket_client, so the lws component is compiled and linked.
+# The lws trims come from sdkconfig.defaults.
 CONFIG_USE_ESP_WEBSOCKET_CLIENT=n

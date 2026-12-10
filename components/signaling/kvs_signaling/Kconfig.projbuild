@@ -8,6 +8,13 @@ menu "KVS Signaling Configuration"
             Kinesis Video Stream SDK uses libwebsockets for the signaling API requests.
             By using esp_websocket_client, you get better control over memory usage as the complete signaling part is re-implemented with ESP-IDF constraints in mind
 
+    # Signaling over libwebsockets reads service response headers with
+    # lws_hdr_custom_copy(), which needs lws's custom header support.
+    config KVS_SIGNALING_LWS_CUSTOM_HEADERS
+        bool
+        default y if !USE_ESP_WEBSOCKET_CLIENT
+        select LWS_WITH_CUSTOM_HEADERS
+
     config PREFER_DYNAMIC_ALLOCS
         bool "Prefer dynamic memory allocations"
         default y
