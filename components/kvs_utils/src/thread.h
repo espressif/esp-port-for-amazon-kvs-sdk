@@ -36,6 +36,7 @@ extern getTName globalGetThreadName;
 extern createThreadEx globalCreateThreadEx;
 extern createThreadExExt globalCreateThreadExExt;
 extern createThreadExPri globalCreateThreadExPri;
+extern createThreadExPri globalCreateThreadExPriExt;
 extern exitThread globalExitThread;
 
 //
@@ -51,6 +52,7 @@ extern exitThread globalExitThread;
 #define THREAD_CREATE_EX     globalCreateThreadEx
 #define THREAD_CREATE_EX_EXT globalCreateThreadExExt
 #define THREAD_CREATE_EX_PRI globalCreateThreadExPri
+#define THREAD_CREATE_EX_PRI_EXT globalCreateThreadExPriExt
 #define THREAD_JOIN          globalJoinThread
 #define THREAD_SLEEP         globalThreadSleep
 #define THREAD_SLEEP_UNTIL   globalThreadSleepUntil

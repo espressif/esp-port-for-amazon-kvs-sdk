@@ -385,6 +385,24 @@ PUBLIC_API STATUS defaultCreateThreadExPri(PTID pThreadId, PCHAR threadName, UIN
     return defaultCreateThreadPri(pThreadId, threadName, threadSize, joinable, start, prio, args);
 }
 
+/* Stack in PSRAM when the build allows task stacks there and the chip has PSRAM (not
+ * ESP32), else in internal RAM. Use it only for threads that never touch flash: a flash read or write
+ * disables the cache, and with it PSRAM. */
+PUBLIC_API STATUS defaultCreateThreadExPriExt(PTID pThreadId, PCHAR threadName, UINT32 threadSize, BOOL joinable, startRoutine start, INT32 prio,
+                                              PVOID args)
+{
+#if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM && !CONFIG_IDF_TARGET_ESP32
+    /* Not on ESP32: IDF restricts what a task with an external-RAM stack may do there, and
+     * these threads run SRTP and the Wi-Fi TX path. */
+    if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 &&
+        STATUS_SUCCEEDED(defaultCreateThreadPriExt(pThreadId, threadName, threadSize, joinable, start, prio, args))) {
+        return STATUS_SUCCESS;
+    }
+    /* PSRAM may be short of a free block: fall back to internal RAM */
+#endif
+    return defaultCreateThreadPri(pThreadId, threadName, threadSize, joinable, start, prio, args);
+}
+
 PUBLIC_API STATUS defaultJoinThread(TID threadId, PVOID* retVal)
 {
     STATUS retStatus = STATUS_SUCCESS;
@@ -527,6 +545,7 @@ createThread globalCreateThread = defaultCreateThread;
 createThreadEx globalCreateThreadEx = defaultCreateThreadEx;
 createThreadExExt globalCreateThreadExExt = defaultCreateThreadExExt;
 createThreadExPri globalCreateThreadExPri = defaultCreateThreadExPri;
+createThreadExPri globalCreateThreadExPriExt = defaultCreateThreadExPriExt;
 threadSleep globalThreadSleep = defaultThreadSleep;
 threadSleepUntil globalThreadSleepUntil = defaultThreadSleepUntil;
 joinThread globalJoinThread = defaultJoinThread;

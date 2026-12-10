@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces `esp_webrtc_time_register_bridge_cmd_handlers()` and the `GET_TIME` request
   inside time sync. No example calls it; `streaming_only` shows where to.
 - `app_time` drops the code for IDF older than 5.0. The minimum supported IDF is 5.3.
+- The `kvsGlobalVideo` and `kvsGlobalAudio` sender stacks (6 KB each) are in PSRAM when the
+  chip has it and `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM` is set, except on ESP32. That
+  leaves up to 12 KB more internal RAM free while a viewer streams. The audio sender moves only
+  when its source sets the new `psram_stack_ok` in `media_stream_audio_capture_t`. The built-in
+  I2S mic sets it. The file source and app sources keep an internal stack, so the saving with
+  them is 6 KB. `kvs_utils` adds `THREAD_CREATE_EX_PRI_EXT` for this.
+- A failed media start now stops the senders and captures it had started.
 
 ### Fixed
 

@@ -291,7 +291,8 @@ static media_stream_audio_capture_t s_audio_capture = {
     .stop = audio_capture_stop_impl,
     .get_frame = audio_capture_get_frame_impl,
     .release_frame = audio_capture_release_frame_impl,
-    .deinit = audio_capture_deinit_impl
+    .deinit = audio_capture_deinit_impl,
+    .psram_stack_ok = true, /* frames come from the I2S capture task's queue */
 };
 
 static media_stream_video_capture_t s_video_capture = {
