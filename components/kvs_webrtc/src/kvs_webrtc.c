@@ -80,6 +80,16 @@ static kvs_liveness_cfg_t gKvsLivenessCfg = {
 // Truncation length for ICE candidate strings in logs - enough for type, address and port
 #define KVS_ICE_CANDIDATE_LOG_LEN 96
 
+/* Sent-RTP history for NACK resends (see KVS_WEBRTC_RTP_HISTORY_MS). The SDK sizes the
+ * history in slots of one full-size packet: slots = seconds * bps / 8 / 1200. The SDK
+ * uses its default MTU of 1200 for this, whatever MTU the RTC config sets. */
+#define KVS_RTP_HISTORY_SEC         ((DOUBLE) CONFIG_KVS_WEBRTC_RTP_HISTORY_MS / 1000)
+#define KVS_RTP_PACKET_BITS         ((DOUBLE) 1200 * 8)
+/* Short packets per video frame: the last slice packet, and SPS/PPS on key frames */
+#define KVS_RTP_HISTORY_SHORT_PER_FRAME 2
+/* The audio sender sends one Opus frame per 20 ms (kvs_media.c), so 50 slots per second */
+#define KVS_RTP_HISTORY_AUDIO_BPS   (50 * KVS_RTP_PACKET_BITS)
+
 // Forward declarations for KVS SDK callbacks
 static VOID onIceCandidateHandler(UINT64 customData, PCHAR candidateJson);
 static STATUS kvs_pregenerateCertTimerCallback(UINT32 timerId, UINT64 currentTime, UINT64 customData);
@@ -1894,6 +1904,17 @@ CleanUp:
     return retStatus;
 }
 
+/* Video bitrate to size the sent-RTP history for: the configured bitrate in full-size
+ * packets, plus a slot for each short packet of every frame at the configured frame rate. */
+static DOUBLE kvs_rtp_history_video_bps(uint8_t fps)
+{
+    if (fps == 0) {
+        fps = 30;
+    }
+    return (DOUBLE) CONFIG_KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS * 1000 +
+           (DOUBLE) fps * KVS_RTP_HISTORY_SHORT_PER_FRAME * KVS_RTP_PACKET_BITS;
+}
+
 /**
  * @brief Setup media tracks for the peer connection
  * Equivalent to the media track setup in createSampleStreamingSession
@@ -1922,6 +1943,8 @@ static STATUS kvs_setupMediaTracks(kvs_pc_session_t* session)
     STRCPY(videoTrack.streamId, "myKvsVideoStream");
     STRCPY(videoTrack.trackId, "myVideoTrack");
     CHK_STATUS(addTransceiver(session->peer_connection, &videoTrack, &videoRtpTransceiverInit, &session->video_transceiver));
+    CHK_STATUS(configureTransceiverRollingBuffer(session->video_transceiver, &videoTrack, KVS_RTP_HISTORY_SEC,
+                                                 kvs_rtp_history_video_bps(session->client->config.video_fps)));
 
     /* Advertise an H.264 level that actually covers what we send.
      *
@@ -1966,6 +1989,7 @@ static STATUS kvs_setupMediaTracks(kvs_pc_session_t* session)
     STRCPY(audioTrack.streamId, "myKvsVideoStream");
     STRCPY(audioTrack.trackId, "myAudioTrack");
     CHK_STATUS(addTransceiver(session->peer_connection, &audioTrack, &audioRtpTransceiverInit, &session->audio_transceiver));
+    CHK_STATUS(configureTransceiverRollingBuffer(session->audio_transceiver, &audioTrack, KVS_RTP_HISTORY_SEC, KVS_RTP_HISTORY_AUDIO_BPS));
 
     // Set up bandwidth estimation for audio transceiver
     CHK_STATUS(transceiverOnBandwidthEstimation(session->audio_transceiver, POINTER_TO_HANDLE(session), kvs_audioBandwidthEstimationHandler));

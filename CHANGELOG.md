@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CONFIG_LWS_WITH_SECURE_STREAMS=n` and `CONFIG_LWS_WITH_FILE_OPS=n` to fit its app slot;
   `webrtc_classic`'s `sdkconfig.defaults` sets them. Signaling does not use the lws
   threadpool, so it is no longer set.
+- `kvs_webrtc` sizes each viewer's sent-RTP history (kept for NACK resends) to 1 s at
+  2 Mbit/s for video, set by `CONFIG_KVS_WEBRTC_RTP_HISTORY_MS` and
+  `CONFIG_KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS`. The SDK default of 3 s at 10 Mbit/s per
+  track filled to about 3.8 MB of PSRAM per viewer on a 1080p P4 camera. It is now
+  about 0.25 MB. Audio keeps the same time at one packet per 20 ms frame. With UVC
+  H.264 passthrough the video default is 4 Mbit/s. Raise
+  `CONFIG_KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS` for a camera that sends more.
 - SNTP time sync moved from `esp_webrtc_utils` to the examples' `app_common`, as
   `app_time.h`. `esp_webrtc_time_sntp_time_sync_and_wait()` and `_no_wait()` are now
   `app_time_sync_and_wait()` and `app_time_sync_no_wait()`.
