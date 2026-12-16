@@ -618,8 +618,11 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
             UINT64 sendStart = GETTIME();
             UINT64 lockWait = 0;
             STATUS send_status = kvs_iterate_sessions_send_frame(&frame, TRUE, &lockWait);
-            /* The send work only: a wait for statsLock is not network congestion */
-            UINT64 sendDuration = GETTIME() - sendStart - lockWait;
+            /* The send work only: a wait for statsLock is not network congestion.
+             * lockWait comes from esp_timer, a different clock, so it can exceed the
+             * elapsed time. Clamp at zero rather than wrap. */
+            UINT64 sendElapsed = GETTIME() - sendStart;
+            UINT64 sendDuration = sendElapsed > lockWait ? sendElapsed - lockWait : 0;
 
             if (STATUS_FAILED(send_status)) {
                 ESP_LOGW(TAG, "Failed to send frame to sessions: 0x%08" PRIx32, (UINT32)send_status);
@@ -1035,8 +1038,14 @@ static STATUS kvs_iterate_sessions_send_frame(Frame* frame, BOOL is_video, PUINT
         if (!is_video || waitedUs >= DISPATCH_LOCK_WAIT_MS * 1000LL || ATOMIC_LOAD_BOOL(&g_global_media.terminated)) {
             break;
         }
-        /* At least one tick, so a lower-priority holder gets to run and release it */
+        /* At least one tick, so a lower-priority holder gets to run and release it.
+         * On the linux target this sender is a host thread, not a FreeRTOS task.
+         * vTaskDelay() from it corrupts the FreeRTOS scheduler, so it sleeps 1 ms. */
+#if CONFIG_IDF_TARGET_LINUX
+        THREAD_SLEEP(HUNDREDS_OF_NANOS_IN_A_MILLISECOND);
+#else
         vTaskDelay(1);
+#endif
     }
     if (pLockWait != NULL) {
         *pLockWait = (UINT64) (esp_timer_get_time() - waitStartUs) * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;

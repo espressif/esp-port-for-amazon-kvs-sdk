@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `kvs_media` on the IDF linux target: the video sender sleeps 1 ms while it waits for
+  `statsLock`, instead of calling `vTaskDelay()`. The sender is a host thread there, and
+  `vTaskDelay()` from it broke the FreeRTOS scheduler, and the app aborted on
+  ``Assertion `uxTopPriority' failed``.
+- `kvs_media`: the video send time no longer wraps when the `statsLock` wait, timed on
+  another clock, is longer than the send. A wrapped time was logged as a huge slow send and
+  passed to the rate control.
 - `app_webrtc`: a peer whose ID starts with `CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX` (default
   `local-`) gets no ICE servers, only host candidates. A LAN session no longer waits on DNS for the
   default STUN server, or on the cloud for an ICE server fetch. Host-only is a property of that
