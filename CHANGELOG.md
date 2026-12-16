@@ -132,8 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A socket no longer closes when its transmit queue stays full: `ENOMEM` from `sendto()`
   is retried like `ENOBUFS` and then drops the packet only. The `ENOBUFS` check also read
   `errno` instead of the saved error code (patch 0001).
-- The video sender logs slow sends once per second instead of once per frame. With
-  several viewers nearly every frame went over 50 ms, and the log slowed the sender.
+- The video sender logs slow sends once per second instead of once per frame, also with
+  `KVS_MEDIA_ENABLE_ADAPTIVE_BITRATE`. With several viewers nearly every frame went over
+  50 ms, and the log slowed the sender.
 - `patches/apply_patches.sh` re-applies the patches when the webrtc-c base moved. After a
   submodule bump, a plain pull used to keep the old base and build on it.
 - `kvs_webrtc` sends the first viewer's SDP answer without waiting for the camera,

@@ -656,9 +656,6 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
 #if KVS_MEDIA_ENABLE_ADAPTIVE_BITRATE
             /* Adaptive bitrate control based on send performance */
             if (sendDuration > 50 * HUNDREDS_OF_NANOS_IN_A_MILLISECOND) {  // >50ms is concerning
-                ESP_LOGW(TAG, "Slow video frame send: %" PRIu64 "ms (frame %" PRIu64 "), size: %" PRIu32,
-                         sendDuration / HUNDREDS_OF_NANOS_IN_A_MILLISECOND, video_frame_index, frame.size);
-
                 /* Reduce bitrate using configured step */
                 if (kvs_media_adjust_video_bitrate(video_capture, g_global_media.video_handle,
                                             -(int32_t)KVS_MEDIA_BITRATE_STEP_KBPS,
@@ -685,7 +682,7 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
                     smooth_frame_count = 0;
                 }
             }
-#else
+#endif
             /* Slow sends, summed up once per second: with several viewers nearly every
              * frame is slow, and a line per frame on a slow console slows the sender. */
             {
@@ -710,7 +707,6 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
                     slow_window_us = now_us;
                 }
             }
-#endif
 
             /* Frame-rate limiting is now owned by video_rate_ctrl at the
              * grabber (skip-before-encode), which also saves encoder CPU.
