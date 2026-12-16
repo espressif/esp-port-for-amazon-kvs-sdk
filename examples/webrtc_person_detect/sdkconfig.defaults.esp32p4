@@ -137,3 +137,7 @@ CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
 CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE=64
+
+# Gentle rate control (after core-webrtc): start at the full bitrate and step down
+# about 15% at a time, keeping the frame rate until the last rungs.
+CONFIG_VIDEO_RATE_CTRL_GENTLE=y

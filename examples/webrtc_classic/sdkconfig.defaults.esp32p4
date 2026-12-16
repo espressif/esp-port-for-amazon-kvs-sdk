@@ -156,3 +156,7 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
 CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE=64
 CONFIG_KVS_MAX_CONCURRENT_STREAMS=5
 CONFIG_LWIP_MAX_SOCKETS=32
+
+# Gentle rate control (after core-webrtc): start at the full bitrate and step down
+# about 15% at a time, keeping the frame rate until the last rungs.
+CONFIG_VIDEO_RATE_CTRL_GENTLE=y

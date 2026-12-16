@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_ice_servers()` runs no longer reads a freed array.
 - `app_webrtc`: an answer goes to the session of the peer that sent it, not to the first session in
   the list.
+### Added
+
+- `media_stream`: `CONFIG_VIDEO_RATE_CTRL_GENTLE` makes the WebRTC rate control start
+  at the full bitrate and step down about 15% per rung, one rung per step. The frame rate
+  stays at the camera's until the last three rungs. The default ladder starts at half the
+  bitrate, lowers the frame rate first and can drop several rungs at once.
 
 ### Changed
 
