@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `libwebsockets` component has the same Kconfig options and defaults as the
+  `espressif/libwebsockets` registry component: client, server, HTTP/2, MQTT, HTTP auth,
+  Secure Streams, image decoders, async DNS and no-logs, next to extensions, file ops,
+  threadpool and custom headers. On ESP targets the defaults change: file operations are
+  now on and the threadpool off (previously forced off and on). A ws-off build
+  (`CONFIG_USE_ESP_WEBSOCKET_CLIENT=n`) on the ESP32-P4 needs `CONFIG_LWS_WITH_SERVER=n`,
+  `CONFIG_LWS_WITH_SECURE_STREAMS=n` and `CONFIG_LWS_WITH_FILE_OPS=n` to fit its app slot;
+  `webrtc_classic`'s `sdkconfig.defaults` sets them. Signaling does not use the lws
+  threadpool, so it is no longer set.
 - SNTP time sync moved from `esp_webrtc_utils` to the examples' `app_common`, as
   `app_time.h`. `esp_webrtc_time_sntp_time_sync_and_wait()` and `_no_wait()` are now
   `app_time_sync_and_wait()` and `app_time_sync_no_wait()`.

@@ -2,8 +2,9 @@
 # 8 MB flash, OTA + secure-cert + fctry — rmaker style.
 # Selected via the P4 overlay; base ESP32/S3 builds keep the 4 MB partitions.csv.
 # Partition table itself at 0xC000 (CONFIG_PARTITION_TABLE_OFFSET).
-# App slots are 0x320000 (3.125 MB): the ws-off (libwebsockets) build is ~3.06 MB
-# and overflowed the previous 0x2E0000 (3.0 MB) slots; this leaves ~200 KB headroom.
+# App slots are 0x320000 (3.125 MB). The largest build is the ws-off (libwebsockets)
+# one (sdkconfig.ci.lws), ~3.05 MB on IDF v5.5 with ~80 KB free; check it when adding
+# to that path.
 esp_secure_cert,  0x3F,  ,          0xD000,    0x2000,    encrypted
 nvs_key,          data,  nvs_keys,  0xF000,    0x1000,    encrypted
 nvs,              data,  nvs,       0x10000,   0x6000,

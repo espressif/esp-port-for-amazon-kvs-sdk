@@ -172,6 +172,11 @@ CONFIG_APP_NETWORK_PROV_BLE=y
 #
 CONFIG_PREFER_DYNAMIC_ALLOCS=y
 CONFIG_USE_ESP_WEBSOCKET_CLIENT=y
+# Leave out the lws parts signaling does not use. They affect only ws-off builds
+# (CONFIG_USE_ESP_WEBSOCKET_CLIENT=n), which then still fit the ESP32-P4 app slot.
+CONFIG_LWS_WITH_SERVER=n
+CONFIG_LWS_WITH_SECURE_STREAMS=n
+CONFIG_LWS_WITH_FILE_OPS=n
 
 #
 # Websockets

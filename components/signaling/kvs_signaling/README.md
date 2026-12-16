@@ -63,10 +63,14 @@ REQUIRES "kvs_signaling"
   Set `CONFIG_WS_BUFFER_SIZE=4096`. The signed signaling URL with an STS session
   token is about 2.2 KB, and with IDF's default of 1024 signaling never connects
   (`Error in request generation, desired request len: N, buffer size: ...`).
-- **ws-off (`n`)** — the upstream `libwebsockets` path. It needs two companion
-  settings alongside the switch (set all three together):
-  - `CONFIG_APP_WEBRTC_TASK_STACK_SIZE=32768` — the lws create path is stack-hungry.
-  - `CONFIG_LWS_WITH_THREADPOOL=y` — the lws worker threadpool.
+- **ws-off (`n`)** — the upstream `libwebsockets` path. Set
+  `CONFIG_APP_WEBRTC_TASK_STACK_SIZE=32768` with the switch: the lws create path is
+  stack-hungry.
+
+  Signaling needs none of the lws server role, Secure Streams or file operations.
+  `CONFIG_LWS_WITH_SERVER=n`, `CONFIG_LWS_WITH_SECURE_STREAMS=n` and
+  `CONFIG_LWS_WITH_FILE_OPS=n` leave them out; the ESP32-P4 image needs this to fit its
+  app slot. `examples/webrtc_classic/sdkconfig.defaults` sets them.
 
 Flip these in `idf.py menuconfig` (*KVS Signaling Configuration* + *WebRTC run task
 stack size* + the libwebsockets component options), or add them to your

@@ -159,10 +159,12 @@ The KVS signaling path can run two ways:
 
 - **ws-on (default)** — `esp_websocket_client`, lighter on stack/memory.
 - **ws-off** — the upstream `libwebsockets` path (registry `espressif/libwebsockets`).
-  Enable it in `idf.py menuconfig` (no overlay file) by setting three options
-  together: `CONFIG_USE_ESP_WEBSOCKET_CLIENT=n`, `CONFIG_APP_WEBRTC_TASK_STACK_SIZE=32768`
-  (the lws create path is stack-hungry), and `CONFIG_LWS_WITH_THREADPOOL=y` (the lws
-  worker threadpool). See
+  Enable it in `idf.py menuconfig` (no overlay file) by setting two options
+  together: `CONFIG_USE_ESP_WEBSOCKET_CLIENT=n` and `CONFIG_APP_WEBRTC_TASK_STACK_SIZE=32768`
+  (the lws create path is stack-hungry). On the ESP32-P4 the image only fits its app slot
+  with the unused lws parts left out: `CONFIG_LWS_WITH_SERVER=n`,
+  `CONFIG_LWS_WITH_SECURE_STREAMS=n` and `CONFIG_LWS_WITH_FILE_OPS=n`.
+  `examples/webrtc_classic/sdkconfig.defaults` already sets them. See
   [kvs_signaling](../components/signaling/kvs_signaling/README.md#signaling-transport-ws-on--ws-off).
 
 ## Console output

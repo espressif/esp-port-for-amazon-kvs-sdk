@@ -20,16 +20,6 @@ if(IDF_TARGET STREQUAL "linux")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=undef -Wno-undef")
 endif()
 
-# Add libwebsockets as a subdirectory with custom options.
-# LWS_WITH_CUSTOM_HEADERS is REQUIRED on FreeRTOS — lws disables custom headers
-# unless forced, and the signaling path link-fails on lws_hdr_custom_copy without
-# it. Do NOT drop this as "redundant" (it is not the default on this build).
-# On the Linux target lws_config.h defines it (LWS_WITH_NETWORK path), so forcing
-# it here too triggers -Werror=macro-redefined — gate the manual flag to ESP.
-if(NOT IDF_TARGET STREQUAL "linux")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DLWS_WITH_CUSTOM_HEADERS=1 -DLWS_WITH_CUSTOM_HTTP_HEADERS=1")
-endif()
-
 # Force-include our UTC timegm() prototype so lws's date.c resolves it (see below).
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -include ${CMAKE_CURRENT_SOURCE_DIR}/lws_timegm_shim.h")
 
@@ -39,11 +29,53 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=cpp -Wno-deprecated-declarations 
 
 # Disable libwebsockets export targets before adding subdirectory
 set(LWS_WITH_EXPORT_LWSTARGETS OFF CACHE BOOL "Disable lws export targets" FORCE)
+set(LWS_WITH_JPEG OFF CACHE BOOL "Enable stateful JPEG stream decoder")
 
-# Force extensions to be enabled before subdirectory is added
-set(LWS_WITHOUT_EXTENSIONS OFF CACHE INTERNAL "Enable extensions" FORCE)
-set(LWS_WITH_FILE_OPS OFF CACHE INTERNAL "Disable file operations" FORCE)
-set(LWS_WITH_THREADPOOL ON CACHE INTERNAL "Enable threadpool" FORCE)
+# Copy a Kconfig choice into one or more lws build options. The cache entry overrides
+# lws's own option() default; FORCE updates it on menuconfig changes without a fullclean.
+function(lws_set kconfig)
+    foreach(opt ${ARGN})
+        if(CONFIG_${kconfig})
+            set(${opt} ON CACHE INTERNAL "From CONFIG_${kconfig}" FORCE)
+        else()
+            set(${opt} OFF CACHE INTERNAL "From CONFIG_${kconfig}" FORCE)
+        endif()
+    endforeach()
+endfunction()
+
+# The same for lws's LWS_WITHOUT_* options, which take the opposite value.
+function(lws_set_inverted kconfig)
+    foreach(opt ${ARGN})
+        if(CONFIG_${kconfig})
+            set(${opt} OFF CACHE INTERNAL "From CONFIG_${kconfig}" FORCE)
+        else()
+            set(${opt} ON CACHE INTERNAL "From CONFIG_${kconfig}" FORCE)
+        endif()
+    endforeach()
+endfunction()
+
+lws_set_inverted(LWS_WITH_CLIENT     LWS_WITHOUT_CLIENT)
+lws_set_inverted(LWS_WITH_SERVER     LWS_WITHOUT_SERVER)
+lws_set_inverted(LWS_WITH_EXTENSIONS LWS_WITHOUT_EXTENSIONS)
+lws_set(LWS_WITH_HTTP2          LWS_WITH_HTTP2)
+lws_set(LWS_ROLE_MQTT           LWS_ROLE_MQTT)
+lws_set(LWS_WITH_HTTP_AUTH      LWS_WITH_HTTP_BASIC_AUTH LWS_WITH_HTTP_DIGEST_AUTH)
+lws_set(LWS_WITH_FILE_OPS       LWS_WITH_FILE_OPS)
+# lws turns Secure Streams back on whenever its HTML parser (LHP) is built, and the
+# display-list objects (DLO) build on LHP, so the three go together.
+lws_set(LWS_WITH_SECURE_STREAMS LWS_WITH_SECURE_STREAMS LWS_WITH_LHP LWS_WITH_DLO)
+lws_set(LWS_WITH_IMAGE_DECODERS LWS_WITH_UPNG LWS_WITH_GZINFLATE)
+lws_set(LWS_WITH_SYS_ASYNC_DNS  LWS_WITH_SYS_ASYNC_DNS)
+lws_set(LWS_WITH_THREADPOOL     LWS_WITH_THREADPOOL)
+lws_set(LWS_WITH_NO_LOGS        LWS_WITH_NO_LOGS)
+
+# HTTP/3 needs a QUIC-capable mbedTLS, which IDF does not ship: lws's own probe
+# drops it on every target, with a warning. Set it off up front instead.
+set(LWS_WITH_HTTP3 OFF CACHE INTERNAL "No QUIC-capable mbedTLS in IDF")
+set(LWS_ROLE_QUIC OFF CACHE INTERNAL "No QUIC-capable mbedTLS in IDF")
+# lws's TLS code (lws_x509_cert_fingerprint) calls the generic hash API whatever
+# the options, so keep the generic crypto layer even without digest authentication.
+set(LWS_WITH_GENCRYPTO ON CACHE INTERNAL "Needed by lws's TLS code")
 
 # ESP picolibc's timegm() isn't linkable here and lws's CHECK_FUNCTION_EXISTS(timegm)
 # fails, so lws falls back to local-TZ mktime() and mis-parses the server GMT Date
@@ -81,17 +113,11 @@ if(IDF_TARGET STREQUAL "linux")
     endif()
     set(LWS_WITHOUT_TESTAPPS ON CACHE BOOL "" FORCE)
     set(LWS_WITH_MINIMAL_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(LWS_WITH_FILE_OPS ON CACHE INTERNAL "" FORCE)
     set(LWS_WITH_SHARED OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_STATIC ON CACHE BOOL "" FORCE)
-    set(LWS_WITHOUT_EXTENSIONS ON CACHE INTERNAL "" FORCE)
     set(LWS_WITH_ZIP_FOPS OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_HTTP_STREAM_COMPRESSION OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_ZLIB OFF CACHE BOOL "" FORCE)
-    # QUIC/HTTP3 needs a QUIC-patched mbedtls (upstream mbedtls lacks it); KVS
-    # WSS signaling doesn't use it, so turn the role off on linux.
-    set(LWS_WITH_HTTP3 OFF CACHE BOOL "" FORCE)
-    set(LWS_ROLE_QUIC OFF CACHE BOOL "" FORCE)
 endif()
 
 # IDF v6 ships mbedTLS 4 and picolibc, whose errno is thread-local. lws decides at the
@@ -110,6 +136,52 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/libwebsockets
                  ${CMAKE_CURRENT_BINARY_DIR}/libwebsockets)
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE websockets)
+
+# lws can overrule a setting: its platform rules and option dependencies win over the
+# cache (it never builds extensions on FreeRTOS, for example). Say so instead of
+# ignoring the setting silently.
+file(STRINGS "${CMAKE_CURRENT_BINARY_DIR}/libwebsockets/lws_config.h" lws_defines REGEX "^#define LWS_")
+
+# MACRO is what lws_config.h defines when the feature is built; for an LWS_WITHOUT_*
+# macro it is the other way round.
+function(lws_warn_if_ignored kconfig macro)
+    if("#define ${macro}" IN_LIST lws_defines)
+        set(built TRUE)
+    else()
+        set(built FALSE)
+    endif()
+    if(macro MATCHES "^LWS_WITHOUT_")
+        if(built)
+            set(built FALSE)
+        else()
+            set(built TRUE)
+        endif()
+    endif()
+    if((CONFIG_${kconfig} AND NOT built) OR (NOT CONFIG_${kconfig} AND built))
+        message(WARNING "libwebsockets: CONFIG_${kconfig} was not applied: lws overrules it "
+                        "on this target or because of another option.")
+    endif()
+endfunction()
+
+lws_warn_if_ignored(LWS_WITH_CLIENT         LWS_WITH_CLIENT)
+lws_warn_if_ignored(LWS_WITH_SERVER         LWS_WITH_SERVER)
+lws_warn_if_ignored(LWS_WITH_EXTENSIONS     LWS_WITHOUT_EXTENSIONS)
+lws_warn_if_ignored(LWS_WITH_HTTP2          LWS_WITH_HTTP2)
+lws_warn_if_ignored(LWS_ROLE_MQTT           LWS_ROLE_MQTT)
+lws_warn_if_ignored(LWS_WITH_HTTP_AUTH      LWS_WITH_HTTP_BASIC_AUTH)
+lws_warn_if_ignored(LWS_WITH_FILE_OPS       LWS_WITH_FILE_OPS)
+lws_warn_if_ignored(LWS_WITH_SECURE_STREAMS LWS_WITH_SECURE_STREAMS)
+lws_warn_if_ignored(LWS_WITH_IMAGE_DECODERS LWS_WITH_UPNG)
+lws_warn_if_ignored(LWS_WITH_SYS_ASYNC_DNS  LWS_WITH_SYS_ASYNC_DNS)
+lws_warn_if_ignored(LWS_WITH_THREADPOOL     LWS_WITH_THREADPOOL)
+lws_warn_if_ignored(LWS_WITH_NO_LOGS        LWS_WITH_NO_LOGS)
+
+# Custom HTTP header support (lws_hdr_custom_*): lws drops its own option on FreeRTOS,
+# so apply it as a PUBLIC compile definition, for lws's sources and its consumers. On
+# the linux target lws_config.h already defines it.
+if(CONFIG_LWS_WITH_CUSTOM_HEADERS AND NOT IDF_TARGET STREQUAL "linux")
+    target_compile_definitions(websockets PUBLIC LWS_WITH_CUSTOM_HEADERS=1 LWS_WITH_CUSTOM_HTTP_HEADERS=1)
+endif()
 
 # The other half of the IDF v6 errno fix above: lws's lib/CMakeLists puts lwIP's own
 # src/include/lwip dir on the path, where <errno.h> is lwip/errno.h. Without
