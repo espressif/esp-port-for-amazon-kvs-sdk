@@ -13,9 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `statsLock`, instead of calling `vTaskDelay()`. The sender is a host thread there, and
   `vTaskDelay()` from it broke the FreeRTOS scheduler, and the app aborted on
   ``Assertion `uxTopPriority' failed``.
-- `kvs_media`: the video send time no longer wraps when the `statsLock` wait, timed on
-  another clock, is longer than the send. A wrapped time was logged as a huge slow send and
-  passed to the rate control.
+- `kvs_media`: the video send and the `statsLock` wait are both timed on `esp_timer`. The
+  send was timed on the wall clock, and a wait longer than the send made its time wrap. A
+  wrapped time was logged as a huge slow send and passed to the rate control.
 - `app_webrtc`: a peer whose ID starts with `CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX` (default
   `local-`) gets no ICE servers, only host candidates. A LAN session no longer waits on DNS for the
   default STUN server, or on the cloud for an ICE server fetch. Host-only is a property of that
@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_ice_servers()` runs no longer reads a freed array.
 - `app_webrtc`: an answer goes to the session of the peer that sent it, not to the first session in
   the list.
+
 ### Added
 
 - `media_stream`: `CONFIG_VIDEO_RATE_CTRL_GENTLE` makes the WebRTC rate control start

@@ -630,13 +630,13 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
             }
 
             // Send frame to ALL sessions - measure time to detect bottleneck
-            UINT64 sendStart = GETTIME();
+            INT64 sendStartUs = esp_timer_get_time();
             UINT64 lockWait = 0;
             STATUS send_status = kvs_iterate_sessions_send_frame(&frame, TRUE, &lockWait);
             /* The send work only: a wait for statsLock is not network congestion.
-             * lockWait comes from esp_timer, a different clock, so it can exceed the
-             * elapsed time. Clamp at zero rather than wrap. */
-            UINT64 sendElapsed = GETTIME() - sendStart;
+             * Both are timed on esp_timer, which is monotonic. GETTIME() is the wall
+             * clock and jumps when SNTP sets it. The clamp is a guard against wrap. */
+            UINT64 sendElapsed = (UINT64) (esp_timer_get_time() - sendStartUs) * HUNDREDS_OF_NANOS_IN_A_MICROSECOND;
             UINT64 sendDuration = sendElapsed > lockWait ? sendElapsed - lockWait : 0;
 
             if (STATUS_FAILED(send_status)) {
