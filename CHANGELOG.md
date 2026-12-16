@@ -127,6 +127,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `errno` instead of the saved error code (patch 0001).
 - The video sender logs slow sends once per second instead of once per frame. With
   several viewers nearly every frame went over 50 ms, and the log slowed the sender.
+- `patches/apply_patches.sh` re-applies the patches when the webrtc-c base moved. After a
+  submodule bump, a plain pull used to keep the old base and build on it.
 - `kvs_webrtc` sends the first viewer's SDP answer without waiting for the camera,
   encoder and mic. It starts them on a separate thread while the answer goes out. On
   a P4X-EYE the first session after boot gets its answer in about 65 ms instead of
