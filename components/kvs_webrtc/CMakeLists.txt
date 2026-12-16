@@ -240,6 +240,8 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
     -Wno-error=incompatible-pointer-types
     -Wno-error=pointer-to-int-cast
     -Wno-error=int-to-pointer-cast
+    # Upstream bounded strncpy() into fixed buffers; GCC flags it at -O2.
+    -Wno-error=stringop-truncation
     -Wno-pointer-to-int-cast
     -Wno-int-to-pointer-cast
     -Wno-error=format-truncation
