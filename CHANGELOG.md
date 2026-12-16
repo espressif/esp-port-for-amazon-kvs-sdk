@@ -62,11 +62,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about 0.25 MB. Audio keeps the same time at one packet per 20 ms frame. With UVC
   H.264 passthrough the video default is 4 Mbit/s. Raise
   `CONFIG_KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS` for a camera that sends more.
-- The P4 WebRTC examples build mbedTLS at -O2 and use lwIP core locking with the tcpip
-  task on CPU0, 128 KB of internal RAM kept free, and an esp_hosted SDIO TX queue of 64.
-  `network_adapter` uses an A-MPDU TX window of 16. With several viewers a queue of 20
-  dropped frames on key frame bursts. `kvs_webrtc` and `app_webrtc` no longer fail on
-  GCC's `stringop-truncation` warning, which an app built at -O2 raises in webrtc-c.
+- The P4 WebRTC examples use lwIP core locking with the tcpip task on CPU0, 128 KB of
+  internal RAM kept free, and an esp_hosted SDIO TX queue of 64. With several viewers a
+  queue of 20 dropped frames on key frame bursts. On IDF 6.0 and later they also build
+  mbedTLS at -O2, which speeds up SRTP and DTLS (measured on IDF v6.1). IDF 5.5 has no
+  such option, so mbedTLS stays at -Os there.
+- `network_adapter` uses an A-MPDU TX window of 16. It applies to every co-processor
+  target, and takes effect only after the co-processor is re-flashed.
+- `kvs_webrtc` and `app_webrtc` no longer fail on GCC's `stringop-truncation` warning,
+  which an app built at -O2 raises in webrtc-c.
 - `webrtc_classic` on the P4 allows 5 sessions with 32 lwIP sockets. Before, it allowed 2
   sessions, so a third viewer was refused. `CONFIG_KVS_MAX_CONCURRENT_STREAMS` accepts up to 10.
 - Moved the webrtc-c submodule to the `develop` commit of awslabs#2447 (`57ae814`). It adds:
