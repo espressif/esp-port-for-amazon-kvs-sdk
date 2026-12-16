@@ -79,6 +79,7 @@ The component supports various ESP-IDF configuration options:
 - `CONFIG_USE_ESP_TLS_FOR_KVS` - Verify TURN-over-TLS servers with the ESP-IDF certificate bundle (no CA file needed)
 - `CONFIG_ENABLE_DATA_CHANNEL` - Enable data channel support
 - `CONFIG_PREFER_DYNAMIC_ALLOCS` - Use dynamic memory allocation
+- `CONFIG_KVS_WEBRTC_DTLS_P256_ONLY` - The peer connection's DTLS uses only P-256, which chips with an ECC peripheral run in hardware (default on there). Other TLS users and BLE provisioning (protocomm Security 1) keep X25519, so leave `CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED` on.
 
 ## KVS SDK Integration
 

@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `kvs_webrtc` uses only P-256 for the peer connection's DTLS key exchange on chips with an ECC
+  peripheral (`CONFIG_KVS_WEBRTC_DTLS_P256_ONLY`). X25519 runs in software there.
 - The `libwebsockets` component has the same Kconfig options and defaults as the
   `espressif/libwebsockets` registry component: client, server, HTTP/2, MQTT, HTTP auth,
   Secure Streams, image decoders, async DNS and no-logs, next to extensions, file ops,
