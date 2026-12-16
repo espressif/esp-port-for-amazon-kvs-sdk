@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Player setup takes the same lock as the start, so the two do not run at the same
   time. `CONFIG_KVS_WEBRTC_MEDIA_START_STACK_SIZE` (default 8 KB) sets the thread's
   stack. A bandwidth estimate that arrives during a media start or stop is skipped.
+- `slave_flasher`: erase the co-processor's `otadata` before writing a new app or
+  partition table. A co-processor that had switched to its second OTA slot kept
+  booting the old app. The image `flash_slave()` carries always wins. It
+  replaces an app that an OTA of the co-processor installed, even a newer one.
 
 ## [1.0.0-rc1] - 2026-11-23
 

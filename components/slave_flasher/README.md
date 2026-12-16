@@ -18,6 +18,22 @@ flash_slave();   // program the attached co-processor
 to the target. It's idempotent — a partition is re-flashed only when its
 contents differ, so warm reboots skip it.
 
+`app.bin` goes to the first app slot. When the partition table or the app
+changes and the table has an `otadata` partition, `flash_slave()` erases
+`otadata`. The co-processor then boots the new app, even if an earlier OTA had
+selected the other slot.
+
+With blank `otadata` the bootloader boots the `factory` app if the table has
+one, else `ota_0`. `CONFIG_SLAVE_APPLICATION_ADDRESS` must be that slot's
+offset. If it is not, `flash_slave()` logs an error and leaves `otadata` alone.
+
+The image that `flash_slave()` carries always wins. `flash_slave()` compares it
+only with the first app slot. If they differ, it writes the image there and
+erases `otadata`. This replaces an app that an OTA of the co-processor installed,
+even a newer one. Products that also update the co-processor another way, for
+example over esp_hosted, should ship the same image in the P4 build, or turn the
+flasher off once the device is provisioned.
+
 ## Image source
 
 The component reads the three images from `CONFIG_SLAVE_FLASHER_IMAGE_DIR`
