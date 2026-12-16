@@ -93,7 +93,7 @@ index cc1d64d45c..a06834e573 100644
  CleanUp:
  
 diff --git a/src/source/Ice/SocketConnection.c b/src/source/Ice/SocketConnection.c
-index 797a4a430e..a8b5939040 100644
+index 797a4a430e..71ccb4d01e 100644
 --- a/src/source/Ice/SocketConnection.c
 +++ b/src/source/Ice/SocketConnection.c
 @@ -552,8 +552,9 @@ STATUS socketSendDataWithRetry(PSocketConnection pSocketConnection, PBYTE buf, U
@@ -101,14 +101,14 @@ index 797a4a430e..a8b5939040 100644
                      break;
                  }
 -            } else if (errorNum == EINTR) {
-+            } else if (errorNum == EINTR || errorNum == ENOMEM || errno == ENOBUFS) {
++            } else if (errorNum == EINTR || errorNum == ENOMEM || errorNum == ENOBUFS) {
                  /* nothing need to be done, just retry */
 +                THREAD_SLEEP(50 * HUNDREDS_OF_NANOS_IN_A_MILLISECOND * (socketWriteAttempt + 1));
              } else {
                  /* fatal error from send() */
                  DLOGE("sendto() socket %d failed with errno %s(%d)", pSocketConnection->localSocket, getErrorString(errorNum), errorNum);
 diff --git a/src/source/Ice/SocketConnection.h b/src/source/Ice/SocketConnection.h
-index 3f7f433332..404ae0fd59 100644
+index 3f7f433332..c4f4efbf66 100644
 --- a/src/source/Ice/SocketConnection.h
 +++ b/src/source/Ice/SocketConnection.h
 @@ -11,10 +11,10 @@ extern "C" {
@@ -120,7 +120,7 @@ index 3f7f433332..404ae0fd59 100644
  
  #define CLOSE_SOCKET_IF_CANT_RETRY(e, ps)                                                                                                            \
 -    if ((e) != EAGAIN && (e) != EWOULDBLOCK && (e) != EINTR && (e) != EINPROGRESS && (e) != EPERM && (e) != EALREADY && (e) != ENETUNREACH) {        \
-+    if ((e) != EAGAIN && (e) != EWOULDBLOCK && (e) != EINTR && (e) != EINPROGRESS && (e) != EPERM && (e) != EALREADY && (e) != ENETUNREACH && (e) != ETIMEDOUT && (e) != ENOBUFS) {        \
++    if ((e) != EAGAIN && (e) != EWOULDBLOCK && (e) != EINTR && (e) != EINPROGRESS && (e) != EPERM && (e) != EALREADY && (e) != ENETUNREACH && (e) != ETIMEDOUT && (e) != ENOBUFS && (e) != ENOMEM) {        \
          DLOGD("Close socket %d", (ps)->localSocket);                                                                                                 \
          ATOMIC_STORE_BOOL(&(ps)->connectionClosed, TRUE);                                                                                            \
      }

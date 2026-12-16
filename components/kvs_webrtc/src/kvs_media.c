@@ -668,10 +668,29 @@ static PVOID kvs_global_video_sender_thread(PVOID args)
                 }
             }
 #else
-            /* Adaptive bitrate disabled - just log slow sends without adjustment */
-            if (sendDuration > 50 * HUNDREDS_OF_NANOS_IN_A_MILLISECOND) {
-                ESP_LOGW(TAG, "Slow video frame send: %" PRIu64 "ms (frame %" PRIu64 "), size: %" PRIu32,
-                         sendDuration / HUNDREDS_OF_NANOS_IN_A_MILLISECOND, video_frame_index, frame.size);
+            /* Slow sends, summed up once per second: with several viewers nearly every
+             * frame is slow, and a line per frame on a slow console slows the sender. */
+            {
+                static UINT32 slow_count;
+                static UINT64 slow_max_ms;
+                static INT64 slow_window_us;
+                UINT64 send_ms = sendDuration / HUNDREDS_OF_NANOS_IN_A_MILLISECOND;
+                INT64 now_us = esp_timer_get_time();
+                if (send_ms > 50) {
+                    slow_count++;
+                    if (send_ms > slow_max_ms) {
+                        slow_max_ms = send_ms;
+                    }
+                }
+                if (now_us - slow_window_us >= 1000000) {
+                    if (slow_count > 0) {
+                        ESP_LOGW(TAG, "Slow video sends: %" PRIu32 " over 50 ms in the last second, longest %" PRIu64 " ms",
+                                 slow_count, slow_max_ms);
+                    }
+                    slow_count = 0;
+                    slow_max_ms = 0;
+                    slow_window_us = now_us;
+                }
             }
 #endif
 
