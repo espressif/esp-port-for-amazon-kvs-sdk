@@ -28,7 +28,7 @@ To build against a release instead of `main`, clone its tag. Releases are listed
 [CHANGELOG.md](../CHANGELOG.md).
 
 ```bash
-git clone --recursive --branch v1.0.0-rc1 https://github.com/espressif/esp-port-for-amazon-kvs-sdk.git
+git clone --recursive --branch v1.0.0-rc2 https://github.com/espressif/esp-port-for-amazon-kvs-sdk.git
 ```
 
 If you already cloned without `--recursive`:

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc2] - 2026-12-19
+
 ### Added
 
 - `media_stream`: `CONFIG_VIDEO_RATE_CTRL_GENTLE` makes the WebRTC rate control start
@@ -536,5 +538,6 @@ Tracked for follow-up PRs:
 
 - Acoustic Echo Cancellation in the audio send path.
 
-[Unreleased]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/compare/v1.0.0-rc1...HEAD
+[Unreleased]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/compare/v1.0.0-rc2...HEAD
+[1.0.0-rc2]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/compare/v1.0.0-rc1...v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/releases/tag/v1.0.0-rc1
