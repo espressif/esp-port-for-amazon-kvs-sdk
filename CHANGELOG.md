@@ -107,9 +107,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   I2S mic sets it. The file source and app sources keep an internal stack, so the saving with
   them is 6 KB. `kvs_utils` adds `THREAD_CREATE_EX_PRI_EXT` for this.
 - A failed media start now stops the senders and captures it had started.
+- `media_stream`: the file sources stamp `video_frame_t.timestamp` and
+  `audio_frame_t.timestamp` in microseconds, the unit `media_stream.h` gives. They used
+  100 ns units. `media_stream_get_sample_video_frame()` and
+  `media_stream_get_sample_audio_frame()` keep 100 ns units, and their docs now say so.
 
 ### Fixed
 
+- `kvs_media`: a viewer that joins a running stream starts on a key frame. Its session
+  holds video until the next key frame, and the encoder is asked for one. Before, it got
+  P-frames it could not decode until the next key frame in the GOP. Viewers already
+  watching are not held back.
+- `kvs_media`: the video sender waits up to 60 ms for `statsLock` instead of skipping the
+  frame when the lock is busy. A skipped P-frame smeared the video on motion. A frame that
+  still cannot get the lock is dropped, and the sender waits for a key frame and asks for
+  one. The audio sender keeps the try-lock.
+- `kvs_media`: video RTP time comes from each frame's encoder timestamp, not from when the
+  sender loop reached the frame. A stall in the loop bunched the timestamps, and viewers
+  held and dropped late frames. A gap over 4 frame intervals (at least 150 ms) logs one
+  warning, which says whether the encoder or the sender loop stalled.
 - `kvs_media` on the IDF linux target: the video sender sleeps 1 ms while it waits for
   `statsLock`, instead of calling `vTaskDelay()`. The sender is a host thread there, and
   `vTaskDelay()` from it broke the FreeRTOS scheduler, and the app aborted on
