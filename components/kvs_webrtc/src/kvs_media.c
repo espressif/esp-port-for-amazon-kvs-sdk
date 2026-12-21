@@ -155,6 +155,7 @@ static void kvs_video_sink_on_frame(const video_frame_t *frame, void *user)
     if (message_queue_add(s_video_q, item, (int) (sizeof(*item) + frame->len)) != ESP_OK) {
         heap_caps_free(item);
         s_video_sink_drops++;
+        video_rate_ctrl_report_overflow(s_vrate);
 
         /* Encoded frames cannot be dropped cleanly */
         ATOMIC_STORE_BOOL(&g_sender_wait_for_idr, TRUE);
@@ -166,6 +167,20 @@ static void kvs_video_sink_on_frame(const video_frame_t *frame, void *user)
                      idr_err == ESP_OK ? "requested IDR" : "waiting for the next keyframe");
         }
     }
+}
+
+/* Room check for the encoder: when the intake queue is full, the encoder skips the next
+ * picture instead of handing over a frame this sink would have to drop. */
+static bool kvs_video_sink_can_accept(void *user)
+{
+    (void) user;
+    if (s_video_q == NULL || message_queue_get_count(s_video_q) < KVS_VIDEO_SINK_QUEUE_DEPTH) {
+        return true;
+    }
+    /* The link is behind: tell the rate control. media_stream calls this once per
+     * picture, also when another sink has room. */
+    video_rate_ctrl_report_overflow(s_vrate);
+    return false;
 }
 
 /* Free anything left in the queue. Call only once nothing can still enqueue. */
@@ -1236,6 +1251,7 @@ STATUS kvs_media_start_global_transmission(void* client_data, kvs_media_config_t
                 .name     = "webrtc",
                 .on_frame = kvs_video_sink_on_frame,
                 .user     = NULL,
+                .can_accept = kvs_video_sink_can_accept,
             };
             if (video_sink_register(&sink_cfg, &s_video_sink) != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to register video sink");

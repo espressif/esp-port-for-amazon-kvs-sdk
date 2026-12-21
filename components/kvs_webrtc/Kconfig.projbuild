@@ -52,9 +52,10 @@ menu "KVS WebRTC Configuration"
         range 2 16
         default 3
         help
-            When the queue is full, new frames are dropped until the next key
-            frame. Increase it if sends can stall for longer than depth / fps,
-            e.g. at high bitrates over Wi-Fi. Each slot holds one encoded frame
+            When the queue is full, the encoder skips pictures until there is
+            room, and the rate control steps down. Increase it if sends can
+            stall for longer than depth / fps, e.g. at high bitrates over
+            Wi-Fi. Each slot holds one encoded frame
             in PSRAM; while sends stall every slot can hold a key frame, so 16
             slots can take several MB at 1080p.
 

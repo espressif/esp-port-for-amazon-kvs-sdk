@@ -79,6 +79,13 @@ sink, so nothing can overflow — but all sinks share one per-frame budget (33 m
 30 fps) with the encoder itself, and a slow callback lowers the capture rate for
 everyone. Copy and return; no network I/O, no blocking waits.
 
+A sink that queues frames can pass `can_accept`, a room check. It is called on the
+encoder task before each picture, for every enabled sink. When no enabled sink has
+room, the encoder skips that picture before encoding it. The next frame still
+references the last one sent, so no key frame is needed. An encoded frame dropped
+after encoding breaks that chain and costs a key frame. A sink can still get a frame
+after it said no, when another sink had room.
+
 Every sink always **starts on a keyframe**: on enable its gate is armed and frames
 are withheld until the next `VIDEO_FRAME_TYPE_I`. This is not optional, because a
 mid-GOP P-frame decodes against reference frames the consumer never received.

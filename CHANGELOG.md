@@ -31,6 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the full bitrate and step down about 15% per rung, one rung per step. The frame rate
   stays at the camera's until the last three rungs. The default ladder starts at half the
   bitrate, lowers the frame rate first and can drop several rungs at once.
+- `media_stream`: the P4 hardware H.264 encoder's start bitrate, bitrate cap, QP range
+  (with its own floor above 720p) and key frame interval are Kconfig options
+  (`CONFIG_MEDIA_STREAM_HW_H264_*`). The defaults keep the old values. A start bitrate
+  above the cap is lowered to it.
+- `media_stream`: a video sink can say it has no room (`can_accept` in
+  `video_sink_config_t`). When no enabled sink has room, the encoder skips that picture
+  before encoding it. The next frame still references the last one sent, so no key frame
+  is needed. `kvs_webrtc` uses it for its video queue; before, a full queue dropped an
+  encoded frame and asked for a key frame. The UVC H.264 passthrough source cannot skip
+  a picture, so there a full queue still drops a frame and asks for a key frame.
 
 ### Changed
 

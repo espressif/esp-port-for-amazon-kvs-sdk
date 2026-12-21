@@ -393,6 +393,22 @@ static void data_write_callback(void *ctx, esp_h264_out_buf_t *out_data)
 #endif
 #endif
 
+/* Encoder settings. The hardware encoder menu exists only on targets with the
+ * hardware encoder; the others keep the fixed values. */
+#if MEDIA_STREAM_HAS_HW_H264_ENC
+#define ENC_LINK_KBPS CONFIG_MEDIA_STREAM_HW_H264_LINK_KBPS
+#define ENC_QP_MIN    CONFIG_MEDIA_STREAM_HW_H264_QP_MIN
+#define ENC_QP_MIN_HI CONFIG_MEDIA_STREAM_HW_H264_QP_MIN_ABOVE_720P
+#define ENC_QP_MAX    CONFIG_MEDIA_STREAM_HW_H264_QP_MAX
+#define ENC_GOP       CONFIG_MEDIA_STREAM_HW_H264_GOP
+#else
+#define ENC_LINK_KBPS 1024
+#define ENC_QP_MIN    32
+#define ENC_QP_MIN_HI 35
+#define ENC_QP_MAX    51
+#define ENC_GOP       15
+#endif
+
 /* SoC bring-up below is register- and CSR-level ESP32-P4: the MIPI-CSI DPHY, ISP
  * and H.264 clock gates, plus P4 CSRs 0x7F1/0x7F2. A target reached over USB-UVC
  * has no such peripherals to enable - esp_video and the USB host stack own
@@ -756,9 +772,24 @@ static void publish_encoded_frame(uint8_t *buffer, uint32_t len, esp_h264_frame_
  * underneath it, are off the capture path entirely. That is the whole point of the split:
  * a 15 ms encode used to be 15 ms the camera was not being drained.
  */
+/* Pictures skipped before encoding because no sink had room. */
+static uint32_t s_unencoded_skips;
+
 static void h264_raw_sink_on_frame(const video_raw_frame_t *raw, void *user)
 {
     (void)user;
+
+    /* Drop before encoding, not after. When every sink is full, skip this picture: the
+     * next encoded frame still references the last one sent, so no key frame is needed.
+     * An encoded frame dropped in a sink breaks that chain and costs a key frame. */
+    if (!video_sink_any_can_accept()) {
+        s_unencoded_skips++;
+        if (s_unencoded_skips == 1 || (s_unencoded_skips & 0x3F) == 0) {
+            ESP_LOGW(TAG, "Sinks full, picture skipped before encoding (total %" PRIu32 ")",
+                     s_unencoded_skips);
+        }
+        return;
+    }
 
     /* Congestion control stage 2: apply any pending encoder bitrate change the rate
      * controller asked for. It belongs on this task now - it is a write to the encoder's
@@ -1551,29 +1582,33 @@ esp_err_t esp32p4_frame_grabber_init(void)
      * reproduces the 1M/1.5M (2.4G) and 2M/3M (5G) tiers from one base + a
      * ratio, and degrades sanely for smaller resolutions. The controller sheds
      * down to a flat ~256 Kbps survival floor; QP bounds cap per-frame quality. */
-    #define LINK_BASE_BITRATE_BPS   (1024 * 1024)   /* 2.4 GHz budget */
+    #define LINK_BASE_BITRATE_BPS   (ENC_LINK_KBPS * 1024)
     #define REF_HEIGHT              720
     cfg.enc_cfg.rc.bitrate = (uint32_t)(((uint64_t)LINK_BASE_BITRATE_BPS *
                                          cfg.enc_cfg.res.height) / REF_HEIGHT);
+#if MEDIA_STREAM_HAS_HW_H264_ENC
+    /* The encoder clamps every later change to the cap. A start above it would make the
+     * top rungs of the rate control's ladder all land on the cap. */
+    if (cfg.enc_cfg.rc.bitrate > CONFIG_MEDIA_STREAM_HW_H264_MAX_KBPS * 1024u) {
+        ESP_LOGW(TAG, "Start bitrate %" PRIu32 " kbit/s is above the cap; using %d kbit/s",
+                 (uint32_t) (cfg.enc_cfg.rc.bitrate / 1024), CONFIG_MEDIA_STREAM_HW_H264_MAX_KBPS);
+        cfg.enc_cfg.rc.bitrate = CONFIG_MEDIA_STREAM_HW_H264_MAX_KBPS * 1024u;
+    }
+#endif
     /* qp_max raised to 46 so high-motion frames compress harder and stay
      * within the 2.4 GHz C6 uplink budget. At the old ceilings (40 / 42)
      * full-frame motion produced 20-32 KB frames that took 200-305 ms to
      * send, collapsing send_v_fps to 3-6. Higher qp_max trades transient
      * motion blur for stable fps; static scenes are unaffected (qp_min
      * unchanged, so quality stays high when there's bitrate headroom). */
-    if (cfg.enc_cfg.res.height <= 720) {
-        cfg.enc_cfg.rc.qp_min = 32;
-        cfg.enc_cfg.rc.qp_max = 51;
-    } else {
-        cfg.enc_cfg.rc.qp_min = 35;
-        cfg.enc_cfg.rc.qp_max = 51;
-    }
+    cfg.enc_cfg.rc.qp_min = (cfg.enc_cfg.res.height > 720) ? ENC_QP_MIN_HI : ENC_QP_MIN;
+    cfg.enc_cfg.rc.qp_max = ENC_QP_MAX;
     /* GOP trades steady-state bitrate against packet-loss recovery latency:
      * a shorter interval means the decoder resyncs at the next periodic IDR
      * soon after any loss, but keyframes are the largest frames so more of
      * them costs bandwidth. On the flaky 2.4GHz uplink, bounded recovery wins
      * over a leaner steady state. 15 = IDR every ~0.6s at 25fps / ~1s at 15fps. */
-    cfg.enc_cfg.gop = 15;
+    cfg.enc_cfg.gop = ENC_GOP;
 
 #if MEDIA_STREAM_HAS_SW_H264_ENC
     /* The software encoder runs well below the sensor's rate (about 11 fps at QVGA on an

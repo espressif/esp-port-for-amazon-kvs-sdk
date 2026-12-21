@@ -51,12 +51,29 @@ typedef struct video_sink_s *video_sink_handle_t;
 typedef void (*video_sink_encoded_fn_t)(const video_frame_t *frame, void *user);
 
 /**
+ * @brief Optional room check, called on the encoder task before each encode
+ *
+ * Return false when the sink would have to drop the next frame. When every enabled sink
+ * says so, the encoder skips that picture before encoding it. An encoded frame that is
+ * dropped breaks the reference chain and needs a key frame; a picture that is never
+ * encoded does not.
+ *
+ *  - It is called once per picture for every enabled sink, also when another sink has
+ *    room. So it may record that the sink is behind, e.g. tell its rate control.
+ *  - A sink that returned false can still get the frame, when another sink had room.
+ *    Its on_frame must still handle a full queue.
+ *  - It runs under the sink registry lock. Keep it cheap and non-blocking.
+ */
+typedef bool (*video_sink_can_accept_fn_t)(void *user);
+
+/**
  * @brief Sink registration parameters
  */
 typedef struct {
     const char             *name;     /* Short name for logs and stats, e.g. "putmedia" */
     video_sink_encoded_fn_t on_frame; /* Callback, see the contract above */
     void                   *user;     /* Passed back to the callback */
+    video_sink_can_accept_fn_t can_accept; /* Optional; NULL means always has room */
 } video_sink_config_t;
 
 /**

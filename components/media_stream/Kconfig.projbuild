@@ -644,6 +644,71 @@ menu "Media Stream Configuration"
                 On the ESP32-S3 the software encoder takes most of a core, so it is
                 pinned to core 1 by default and Wi-Fi keeps core 0.
 
+        # Same target list as MEDIA_STREAM_HAS_HW_H264_ENC in src/media_stream_caps.h.
+        # SOC_H264_ENCODER_SUPPORTED is not used: IDF defines it only from v5.5.6 and
+        # v6.0.2, and the encoder code needs these options on every supported IDF.
+        menu "Hardware H.264 encoder"
+            depends on IDF_TARGET_ESP32P4
+
+            config MEDIA_STREAM_HW_H264_LINK_KBPS
+                int "Bitrate at 720p (kbit/s)"
+                range 256 10000
+                default 1024
+                help
+                    Starting bitrate at 720p. It scales with the frame height, so 1080p
+                    starts at 1.5 times this. It is also the top of the rate control's
+                    ladder: the rate control never goes above it. The default suits a
+                    busy 2.4 GHz link. A 5 GHz or quiet link can take about 2700, which
+                    gives 4 Mbit/s at 1080p and needs MEDIA_STREAM_HW_H264_MAX_KBPS of
+                    at least 4096.
+
+            config MEDIA_STREAM_HW_H264_MAX_KBPS
+                int "Highest bitrate the rate control may set (kbit/s)"
+                range 256 10000
+                default 2048
+                help
+                    Highest bitrate the encoder takes, from the rate control or from
+                    video_capture_set_bitrate(). A starting bitrate above it (after
+                    the height scaling) is lowered to it, with a warning.
+                    CONFIG_KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS should cover it, so
+                    retransmissions still find their packets.
+
+            config MEDIA_STREAM_HW_H264_GOP
+                int "Keyframe interval (frames)"
+                range 1 255
+                default 15
+                help
+                    Frames between periodic IDRs. A short interval resyncs a viewer
+                    sooner after a loss, but key frames are the largest frames, so it
+                    costs bitrate and sends a burst to every viewer. A new viewer and
+                    a PLI get a key frame right away either way.
+
+            config MEDIA_STREAM_HW_H264_QP_MIN
+                int "Minimum QP up to 720p"
+                range 10 51
+                default 32
+                help
+                    Lowest QP, so the best quality the encoder may use, for frames up
+                    to 720 lines. Lower it for sharper video when the link has
+                    headroom.
+
+            config MEDIA_STREAM_HW_H264_QP_MAX
+                int "Maximum QP"
+                range MEDIA_STREAM_HW_H264_QP_MIN 51
+                default 51
+                help
+                    Highest QP. A high ceiling lets busy frames shrink, so the frame
+                    rate holds under motion.
+
+            config MEDIA_STREAM_HW_H264_QP_MIN_ABOVE_720P
+                int "Minimum QP above 720p"
+                range 10 MEDIA_STREAM_HW_H264_QP_MAX
+                default 35
+                help
+                    Lowest QP for frames taller than 720 lines, such as 1080p. A larger
+                    frame has more bits per QP step, so its default floor is higher.
+        endmenu
+
         menu "Software H.264 encoder"
             depends on IDF_TARGET_ESP32S3
 

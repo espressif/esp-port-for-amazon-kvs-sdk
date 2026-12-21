@@ -222,3 +222,11 @@ CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE=64
 # Gentle rate control (after core-webrtc): start at the full bitrate and step down
 # about 15% at a time, keeping the frame rate until the last rungs.
 CONFIG_VIDEO_RATE_CTRL_GENTLE=y
+
+# Key frames every 2 s, and frames skipped before the encoder instead of dropped
+# after it (settings from core-webrtc). A 2 s GOP at about 25 fps spends fewer bits
+# on key frames; a PLI or a new viewer still gets one right away.
+CONFIG_MEDIA_STREAM_HW_H264_GOP=50
+CONFIG_MEDIA_STREAM_HW_H264_QP_MIN=28
+CONFIG_MEDIA_STREAM_HW_H264_QP_MIN_ABOVE_720P=28
+CONFIG_KVS_WEBRTC_VIDEO_QUEUE_DEPTH=5
