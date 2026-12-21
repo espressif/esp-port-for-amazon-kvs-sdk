@@ -13,6 +13,7 @@ They run on the **Linux host** (fast, no hardware) or on an **ESP32-S3**.
 | `test_hex.c`                  | hex encode/decode (`kvs_utils`) |
 | `test_signaling_serializer.c` | `signaling_serializer` message (de)serialization |
 | `test_state_machine.c`        | `state_machine` transitions |
+| `test_vrate_default.c`, `test_vrate_gentle.c` | `media_stream` rate control: start rung and first step of the default and gentle ladders |
 
 ## Run on the Linux host (fastest)
 

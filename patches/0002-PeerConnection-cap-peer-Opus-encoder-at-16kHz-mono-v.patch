@@ -1,4 +1,4 @@
-From f828b1f2b9cb41ac5421eb0dfaea907a84a2cca7 Mon Sep 17 00:00:00 2001
+From 5c76d843312b771152df358080df4d141d697d3a Mon Sep 17 00:00:00 2001
 From: Vikram Dattu <vikram.dattu@espressif.com>
 Date: Fri, 15 May 2026 20:16:15 +0530
 Subject: [PATCH 2/4] PeerConnection: cap peer Opus encoder at 16kHz mono via
@@ -27,7 +27,7 @@ errors go to zero, and mic-side ring backpressure stops occurring.
 
 Also: stop gating the fmtp override on isOffer. The answer path used
 to echo whatever fmtp the peer sent, which defeated the cap entirely
-when we were the answerer. Mirrors patch 0007 (H.264).
+when we were the answerer.
 
 Add a DLOGI on each advertised fmtp so we can see in logs what the
 SDK actually offered/answered without having to dump full SDP.
@@ -37,25 +37,25 @@ SDK actually offered/answered without having to dump full SDP.
  2 files changed, 9 insertions(+), 4 deletions(-)
 
 diff --git a/src/source/PeerConnection/SessionDescription.c b/src/source/PeerConnection/SessionDescription.c
-index 7186e69c32..9dc42fc6e4 100644
+index b8dbdaffcb..32668e2c1e 100644
 --- a/src/source/PeerConnection/SessionDescription.c
 +++ b/src/source/PeerConnection/SessionDescription.c
-@@ -853,9 +853,11 @@ STATUS populateSingleMediaSection(PKvsPeerConnection pKvsPeerConnection, PKvsRtp
+@@ -862,9 +862,11 @@ STATUS populateSingleMediaSection(PKvsPeerConnection pKvsPeerConnection, PKvsRtp
              attributeCount++;
          }
      } else if (pRtcMediaStreamTrack->codec == RTC_CODEC_OPUS) {
 -        if (pKvsPeerConnection->isOffer) {
 -            currentFmtp = DEFAULT_OPUS_FMTP;
 -        }
-+        // Force DEFAULT_OPUS_FMTP for both offers and answers (mirrors the
-+        // H264 fix in patch 0007). DEFAULT_OPUS_FMTP caps the peer encoder at
++        // Force DEFAULT_OPUS_FMTP for both offers and answers.
++        // DEFAULT_OPUS_FMTP caps the peer encoder at
 +        // 16kHz mono, which keeps Opus decode work on ESP32-P4 within the
 +        // 20ms frame budget when bidirectional A/V is active.
 +        currentFmtp = DEFAULT_OPUS_FMTP;
  
          STRCPY(pSdpMediaDescription->sdpAttributes[attributeCount].attributeName, "rtpmap");
          amountWritten = SNPRINTF(pSdpMediaDescription->sdpAttributes[attributeCount].attributeValue,
-@@ -869,6 +871,8 @@ STATUS populateSingleMediaSection(PKvsPeerConnection pKvsPeerConnection, PKvsRtp
+@@ -878,6 +880,8 @@ STATUS populateSingleMediaSection(PKvsPeerConnection pKvsPeerConnection, PKvsRtp
                  SNPRINTF(pSdpMediaDescription->sdpAttributes[attributeCount].attributeValue,
                           SIZEOF(pSdpMediaDescription->sdpAttributes[attributeCount].attributeValue), "%" PRId64 " %s", payloadType, currentFmtp);
              CHK_ERR(amountWritten > 0, STATUS_INTERNAL_ERROR, "Full Opus fmtp could not be written");

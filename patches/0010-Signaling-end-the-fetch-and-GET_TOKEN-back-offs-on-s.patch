@@ -1,4 +1,4 @@
-From 1fad69ed5505ab8facda6d1efb991d329a550cc9 Mon Sep 17 00:00:00 2001
+From ef7c7246c70f9e5595b793d080bdebcd7648573f Mon Sep 17 00:00:00 2001
 From: Vikram Dattu <vikram.dattu@espressif.com>
 Date: Tue, 3 Nov 2026 21:51:21 +0530
 Subject: [PATCH 4/4] Signaling: end the fetch and GET_TOKEN back-offs on
@@ -21,10 +21,10 @@ the state machine stops at its next shutdown check.
  2 files changed, 14 insertions(+), 3 deletions(-)
 
 diff --git a/src/source/Signaling/Client.c b/src/source/Signaling/Client.c
-index 898af93ed3..fbcda94939 100644
+index c2b38a2da1..3b6f61b795 100644
 --- a/src/source/Signaling/Client.c
 +++ b/src/source/Signaling/Client.c
-@@ -188,7 +188,7 @@ STATUS signalingClientFetchSync(SIGNALING_CLIENT_HANDLE signalingClientHandle)
+@@ -194,7 +194,7 @@ STATUS signalingClientFetchSync(SIGNALING_CLIENT_HANDLE signalingClientHandle)
      SignalingClientInfoInternal signalingClientInfoInternal;
      KvsRetryStrategy createSignalingClientRetryStrategy = {NULL, NULL, KVS_RETRY_STRATEGY_DISABLED};
      INT32 signalingClientCreationMaxRetryCount;
@@ -33,7 +33,7 @@ index 898af93ed3..fbcda94939 100644
      UINT64 startTime = 0;
  
      DLOGI("Signaling Client Fetch Sync");
-@@ -233,7 +233,12 @@ STATUS signalingClientFetchSync(SIGNALING_CLIENT_HANDLE signalingClientHandle)
+@@ -239,7 +239,12 @@ STATUS signalingClientFetchSync(SIGNALING_CLIENT_HANDLE signalingClientHandle)
          DLOGV("Attempting to back off for [%lf] milliseconds before creating signaling client again. "
                "Signaling client creation retry count [%u]",
                retStatus, signalingClientCreationWaitTime / 1000.0f, signalingClientCreationMaxRetryCount);

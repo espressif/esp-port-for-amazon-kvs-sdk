@@ -12,6 +12,12 @@ set(srcs
     "test_hosted_chunked.c"
     "test_message_queue.c"
     "test_apprtc_send_order.c"
+    "test_vrate_default.c"
+    "test_vrate_gentle.c"
+    # The rate controller twice: as built (default ladder), and with the gentle
+    # ladder under other names (vrate_gentle.c). FreeRTOS, esp_timer and libc only.
+    "../../components/media_stream/src/video_rate_ctrl.c"
+    "vrate_gentle.c"
     # esp_webrtc_utils' message queue: FreeRTOS, pthread + libc only, linked standalone.
     "../../components/esp_webrtc_utils/src/message_queue.c"
     # AppRTC's send ordering (direct senders against the queue drain): message_queue
@@ -51,11 +57,13 @@ idf_component_register(SRCS ${srcs}
                            "../../components/webrtc_bridge/include"
                            "../../components/esp_webrtc_utils/include"
                            "../../components/signaling/apprtc_signaling/src"
+                           "../../components/media_stream/include"
+                           "../../components/media_stream/src"
                            # esp_work_queue.h transitively includes esp_event.h; we only
                            # need it to parse (esp_work_queue_add_task is stubbed), so pull
                            # the headers, not the component.
                            "$ENV{IDF_PATH}/components/esp_event/include"
-                       PRIV_REQUIRES "unity" "kvs_utils" "mbedtls" "signaling_serializer"
+                       PRIV_REQUIRES "unity" "kvs_utils" "mbedtls" "signaling_serializer" "esp_timer"
                        WHOLE_ARCHIVE)
 
 # hosted_chunked_transport.c only compiles its real body under the hosted bridge.

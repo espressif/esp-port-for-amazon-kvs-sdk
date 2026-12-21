@@ -1,5 +1,5 @@
-From 39f373a4950c2ac928209bd649a8dcc30e3b3029 Mon Sep 17 00:00:00 2001
-From: Apply Patches <apply-patches@espressif.local>
+From fc1c53154c12c74c8dd8e288eb4cb6f850605a54 Mon Sep 17 00:00:00 2001
+From: Vikram Dattu <vikram.dattu@espressif.com>
 Date: Mon, 28 Sep 2026 14:22:48 +0800
 Subject: [PATCH 3/4] Signaling: let the build override the WSS ping interval
 

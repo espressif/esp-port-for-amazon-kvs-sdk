@@ -209,7 +209,7 @@ CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 CONFIG_LV_USE_CLIB_MALLOC=y
 
 # Throughput for several viewers (settings from core-webrtc):
-# - mbedTLS at -O2: SRTP and DTLS crypto run faster.
+# - mbedTLS at -O2 (IDF 6.0 and later; IDF 5.5 has no such option): SRTP and DTLS crypto run faster.
 # - lwIP core locking, tcpip on CPU0: sendto() runs lwIP in the caller's task.
 # - 128 KB internal RAM kept free for DMA and Wi-Fi under load.
 # - esp_hosted SDIO TX queue of 64: absorbs key-frame bursts to several viewers.

@@ -27,6 +27,17 @@ menu "KVS WebRTC Configuration"
         select MBEDTLS_X509_CREATE_C
         select MBEDTLS_X509_CRT_WRITE_C
 
+    config KVS_WEBRTC_DTLS_P256_ONLY
+        bool "Use only P-256 for the DTLS key exchange"
+        depends on MBEDTLS_ECP_DP_SECP256R1_ENABLED
+        default y if SOC_ECC_SUPPORTED && MBEDTLS_HARDWARE_ECC
+        default n
+        help
+            The peer connection's DTLS (and stuns: servers) uses only P-256, which runs
+            on the ECC peripheral; X25519 runs in software. Other TLS users and BLE
+            provisioning keep X25519. Leave off on chips without ECC hardware, where
+            X25519 is faster.
+
     config ENABLE_DATA_CHANNEL
         bool "Enable Data channel support using usrsctp"
         default y

@@ -1836,6 +1836,11 @@ static STATUS kvs_initializePeerConnection(kvs_pc_client_t* client, bool host_on
     // Set the ICE mode - prefer ALL; RELAY-only can be forced by upstream if needed
     configuration.iceTransportPolicy = ICE_TRANSPORT_POLICY_ALL;
 
+#ifdef CONFIG_KVS_WEBRTC_DTLS_P256_ONLY
+    // P-256 runs on the ECC peripheral; the library default would offer X25519 (software) first.
+    configuration.kvsRtcConfiguration.dtlsKeyExchangeGroups[0] = DTLS_KEY_EXCHANGE_GROUP_SECP256R1;
+#endif
+
     if (host_only) {
         /* A LAN peer: host candidates only. With iceServersFinal the agent does
          * not wait for servers that never come, and refuses TURN added later. */

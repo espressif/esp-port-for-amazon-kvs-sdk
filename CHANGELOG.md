@@ -7,24 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [1.0.0-rc2] - 2026-12-19
 
-- `kvs_media` on the IDF linux target: the video sender sleeps 1 ms while it waits for
-  `statsLock`, instead of calling `vTaskDelay()`. The sender is a host thread there, and
-  `vTaskDelay()` from it broke the FreeRTOS scheduler, and the app aborted on
-  ``Assertion `uxTopPriority' failed``.
-- `kvs_media`: the video send time no longer wraps when the `statsLock` wait, timed on
-  another clock, is longer than the send. A wrapped time was logged as a huge slow send and
-  passed to the rate control.
-- `app_webrtc`: a peer whose ID starts with `CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX` (default
-  `local-`) gets no ICE servers, only host candidates. A LAN session no longer waits on DNS for the
-  default STUN server, or on the cloud for an ICE server fetch. Host-only is a property of that
-  session: the cloud sessions keep their STUN and TURN servers, and TURN fetched later is not added
-  to the LAN session.
-- `kvs_webrtc`: the shared ICE server list is replaced under a lock. A session created while
-  `set_ice_servers()` runs no longer reads a freed array.
-- `app_webrtc`: an answer goes to the session of the peer that sent it, not to the first session in
-  the list.
 ### Added
 
 - `media_stream`: `CONFIG_VIDEO_RATE_CTRL_GENTLE` makes the WebRTC rate control start
@@ -44,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `kvs_webrtc` uses only P-256 for the peer connection's DTLS key exchange on chips with an ECC
+  peripheral (`CONFIG_KVS_WEBRTC_DTLS_P256_ONLY`). X25519 runs in software there.
 - The `libwebsockets` component has the same Kconfig options and defaults as the
   `espressif/libwebsockets` registry component: client, server, HTTP/2, MQTT, HTTP auth,
   Secure Streams, image decoders, async DNS and no-logs, next to extensions, file ops,
@@ -60,13 +46,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about 0.25 MB. Audio keeps the same time at one packet per 20 ms frame. With UVC
   H.264 passthrough the video default is 4 Mbit/s. Raise
   `CONFIG_KVS_WEBRTC_RTP_HISTORY_VIDEO_KBPS` for a camera that sends more.
-- The P4 WebRTC examples build mbedTLS at -O2 and use lwIP core locking with the tcpip
-  task on CPU0, 128 KB of internal RAM kept free, and an esp_hosted SDIO TX queue of 64.
-  `network_adapter` uses an A-MPDU TX window of 16. With several viewers a queue of 20
-  dropped frames on key frame bursts. `kvs_webrtc` and `app_webrtc` no longer fail on
-  GCC's `stringop-truncation` warning, which an app built at -O2 raises in webrtc-c.
+- The P4 WebRTC examples use lwIP core locking with the tcpip task on CPU0, 128 KB of
+  internal RAM kept free, and an esp_hosted SDIO TX queue of 64. With several viewers a
+  queue of 20 dropped frames on key frame bursts. On IDF 6.0 and later they also build
+  mbedTLS at -O2, which speeds up SRTP and DTLS (measured on IDF v6.1). IDF 5.5 has no
+  such option, so mbedTLS stays at -Os there.
+- `network_adapter` uses an A-MPDU TX window of 16. It applies to every co-processor
+  target, and takes effect only after the co-processor is re-flashed.
+- `kvs_webrtc` and `app_webrtc` no longer fail on GCC's `stringop-truncation` warning,
+  which an app built at -O2 raises in webrtc-c.
 - `webrtc_classic` on the P4 allows 5 sessions with 32 lwIP sockets. Before, it allowed 2
   sessions, so a third viewer was refused. `CONFIG_KVS_MAX_CONCURRENT_STREAMS` accepts up to 10.
+- Moved the webrtc-c submodule to the `develop` commit of awslabs#2447 (`57ae814`). It adds:
+  - `KvsRtcConfiguration.dtlsKeyExchangeGroups`, the DTLS key exchange groups per peer
+    connection (awslabs#2447);
+  - `KvsRtcConfiguration.keepTransceiverAddOrder`, off by default (awslabs#2440);
+  - the STUN server address of the hostname in use cached (awslabs#2456);
+  - the DTLS ClientHello sent when the session starts, not on the first 100 ms timer tick
+    (awslabs#2436);
+  - the connection listener joined before `freePeerConnection()` frees the receive path
+    (awslabs#2458), and a socket the listener still holds freed by the listener
+    (awslabs#2452);
+  - ICE consent checks on the pair in use, RFC 7675 (awslabs#2432). They are on by default: a
+    check about every 5 s, and the connection fails after 30 s without an answer. `kvs_webrtc`
+    has no option to turn them off;
+  - an ICE server that fails to parse skipped, not fatal (awslabs#2470), and only AF_INET
+    requested from getaddrinfo when dual-stack is off (awslabs#2466). The port's
+    `Network_esp.c` has the same change;
+  - each SCTP packet fit in one DTLS record (awslabs#2430). A data channel message over
+    64 KiB (`MAX_OUTBOUND_DATA_CHANNEL_MESSAGE_SIZE_BYTES`, no Kconfig option) is refused with
+    `STATUS_SCTP_OUTBOUND_MESSAGE_TOO_LARGE`;
+  - NACKs resolved against one read of the rolling buffer range, under its lock
+    (awslabs#2460), and RTCP sender reports encrypted under the SRTP session lock
+    (awslabs#2459);
+  - the jitter buffer's remaining packets freed on free (awslabs#2469);
+  - the TWCC status vector chunk decoding fix (awslabs#2449);
+  - MESSAGE-INTEGRITY and USERNAME required on STUN connectivity checks (awslabs#2450), and a
+    Binding response authentication test with the version at 1.20.1 (awslabs#2454);
+  - the ICE config expiry checked again under the state lock (awslabs#2455). The port's
+    `Signaling_esp.c` has the same check;
+  - input-length validation in SDP offer parsing (awslabs#2445);
+  - AWS-LC support (awslabs#2433, #2473), not used by the port.
+- Patches 0001, 0002, 0006 and 0010 are rebased onto the new webrtc-c base and apply with no
+  fuzz.
 - SNTP time sync moved from `esp_webrtc_utils` to the examples' `app_common`, as
   `app_time.h`. `esp_webrtc_time_sntp_time_sync_and_wait()` and `_no_wait()` are now
   `app_time_sync_and_wait()` and `app_time_sync_no_wait()`.
@@ -87,14 +109,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   I2S mic sets it. The file source and app sources keep an internal stack, so the saving with
   them is 6 KB. `kvs_utils` adds `THREAD_CREATE_EX_PRI_EXT` for this.
 - A failed media start now stops the senders and captures it had started.
+- `media_stream`: the file sources stamp `video_frame_t.timestamp` and
+  `audio_frame_t.timestamp` in microseconds, the unit `media_stream.h` gives. They used
+  100 ns units. `media_stream_get_sample_video_frame()` and
+  `media_stream_get_sample_audio_frame()` keep 100 ns units, and their docs now say so.
 
 ### Fixed
 
+- `kvs_media`: a viewer that joins a running stream starts on a key frame. Its session
+  holds video until the next key frame, and the encoder is asked for one. Before, it got
+  P-frames it could not decode until the next key frame in the GOP. Viewers already
+  watching are not held back.
+- `kvs_media`: the video sender waits up to 60 ms for `statsLock` instead of skipping the
+  frame when the lock is busy. A skipped P-frame smeared the video on motion. A frame that
+  still cannot get the lock is dropped, and the sender waits for a key frame and asks for
+  one. The audio sender keeps the try-lock.
+- `kvs_media`: video RTP time comes from each frame's encoder timestamp, not from when the
+  sender loop reached the frame. A stall in the loop bunched the timestamps, and viewers
+  held and dropped late frames. A gap over 4 frame intervals (at least 150 ms) logs one
+  warning, which says whether the encoder or the sender loop stalled.
+- `kvs_media` on the IDF linux target: the video sender sleeps 1 ms while it waits for
+  `statsLock`, instead of calling `vTaskDelay()`. The sender is a host thread there, and
+  `vTaskDelay()` from it broke the FreeRTOS scheduler, and the app aborted on
+  ``Assertion `uxTopPriority' failed``.
+- `kvs_media`: the video send and the `statsLock` wait are both timed on `esp_timer`. The
+  send was timed on the wall clock, and a wait longer than the send made its time wrap. A
+  wrapped time was logged as a huge slow send and passed to the rate control.
+- `app_webrtc`: a peer whose ID starts with `CONFIG_APP_WEBRTC_LOCAL_PEER_PREFIX` (default
+  `local-`) gets no ICE servers, only host candidates. A LAN session no longer waits on DNS for the
+  default STUN server, or on the cloud for an ICE server fetch. Host-only is a property of that
+  session: the cloud sessions keep their STUN and TURN servers, and TURN fetched later is not added
+  to the LAN session.
+- `kvs_webrtc`: the shared ICE server list is replaced under a lock. A session created while
+  `set_ice_servers()` runs no longer reads a freed array.
+- `app_webrtc`: an answer goes to the session of the peer that sent it, not to the first session in
+  the list.
 - A socket no longer closes when its transmit queue stays full: `ENOMEM` from `sendto()`
   is retried like `ENOBUFS` and then drops the packet only. The `ENOBUFS` check also read
   `errno` instead of the saved error code (patch 0001).
-- The video sender logs slow sends once per second instead of once per frame. With
-  several viewers nearly every frame went over 50 ms, and the log slowed the sender.
+- The video sender logs slow sends once per second instead of once per frame, also with
+  `KVS_MEDIA_ENABLE_ADAPTIVE_BITRATE`. With several viewers nearly every frame went over
+  50 ms, and the log slowed the sender.
+- `patches/apply_patches.sh` re-applies the patches when the webrtc-c base moved. After a
+  submodule bump, a plain pull used to keep the old base and build on it.
 - `kvs_webrtc` sends the first viewer's SDP answer without waiting for the camera,
   encoder and mic. It starts them on a separate thread while the answer goes out. On
   a P4X-EYE the first session after boot gets its answer in about 65 ms instead of
@@ -106,6 +163,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   partition table. A co-processor that had switched to its second OTA slot kept
   booting the old app. The image `flash_slave()` carries always wins. It
   replaces an app that an OTA of the co-processor installed, even a newer one.
+
+### Known issues
+
+- RTCP sender reports take `pSrtpSessionLock`, which a video frame send holds. With
+  awslabs#2459 the report is also encrypted and sent under that lock, so its send retries
+  under it too. On a congested link, patch 0001's ENOMEM/ENOBUFS retry can hold the lock for
+  up to 2.75 s per packet (10 tries, 50 ms to 500 ms apart), and the ICE, consent and DTLS
+  timers wait that long. A cap on the retry is planned for v1.0.0.
 
 ## [1.0.0-rc1] - 2026-11-23
 
@@ -473,5 +538,6 @@ Tracked for follow-up PRs:
 
 - Acoustic Echo Cancellation in the audio send path.
 
-[Unreleased]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/compare/v1.0.0-rc1...HEAD
+[Unreleased]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/compare/v1.0.0-rc2...HEAD
+[1.0.0-rc2]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/compare/v1.0.0-rc1...v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/espressif/esp-port-for-amazon-kvs-sdk/releases/tag/v1.0.0-rc1

@@ -1,9 +1,9 @@
 #!/bin/bash
 # Apply the local webrtc-c platform patches on top of the recorded submodule SHA.
 #
-# Idempotent: if the submodule HEAD already has the patches applied (same number
-# of commits ahead of the recorded SHA as the number of patch files), this is a
-# no-op. Otherwise the submodule is reset to the recorded SHA and the patches
+# Idempotent: if the submodule HEAD is exactly the patches on top of the
+# recorded SHA, this is a no-op. Otherwise the submodule is reset to the
+# recorded SHA and the patches
 # in patches/*.patch are applied via `git am`.
 #
 # Run this once after `git submodule update --init --recursive`. The first
@@ -35,7 +35,11 @@ CUR_SHA=$(cd "$SUBMOD" && git rev-parse HEAD)
 # How many commits is the submodule working tree ahead of the recorded SHA?
 AHEAD=$(cd "$SUBMOD" && git rev-list --count "$RECORDED_SHA..HEAD" 2>/dev/null || echo 0)
 
-if [ "$AHEAD" = "$PATCH_COUNT" ]; then
+# Already applied only if the patches sit directly on the recorded SHA. After a
+# submodule bump, a plain `git pull` leaves the old base plus the patches, which
+# can be the same number of commits ahead of the new SHA.
+BASE_SHA=$(cd "$SUBMOD" && git rev-parse --verify -q "HEAD~$PATCH_COUNT" || true)
+if [ "$AHEAD" = "$PATCH_COUNT" ] && [ "$BASE_SHA" = "$RECORDED_SHA" ]; then
     echo "patches already applied ($AHEAD on top of $RECORDED_SHA) — no-op"
     exit 0
 fi
